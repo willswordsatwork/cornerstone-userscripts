@@ -1,0 +1,13 @@
+# Built by package-extension.ps1
+dist/
+
+# Report exports and recipes can name trainings, OUs and formulas from a real portal: never commit them
+*settings*.json
+*recipe*.html
+*recipe*.txt
+*settings summary*
+
+# Editor and OS files
+.vscode/
+Thumbs.db
+desktop.ini

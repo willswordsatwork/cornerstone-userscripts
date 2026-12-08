@@ -1,0 +1,165 @@
+# Cornerstone Reporting 2.0 settings userscripts
+
+Two userscripts that copy a Reporting 2.0 report's settings through a JSON file. They also install together as one Chrome or Edge extension (see [Install](#install)).
+
+| Script | What it adds |
+|---|---|
+| [csod-report-settings-export.user.js](csod-report-settings-export.user.js) | An **Export settings** button (bottom left) in the designer and viewer. It saves the report's last saved definition and its viewer preferences as `<title> (report <id>) settings <date>.json`. An **Export recipe** button writes step-by-step instructions for building the report by hand (see [Report recipe](#report-recipe)). |
+| [csod-report-settings-import.user.js](csod-report-settings-import.user.js) | An **Import settings** button on every Reporting 2.0 page. It reads an export file and either creates a new report in My Reports or replaces the settings of the saved report open in the designer. |
+
+## Install
+
+Use one of the two options below, not both. If both run, every button appears twice.
+
+### As a Chrome or Edge extension
+
+This folder is also an extension. [manifest.json](manifest.json) loads both scripts, unchanged, into Reporting 2.0 pages, so the extension and the userscripts share one copy of the code. It needs no permissions. It runs the scripts inside the page itself (`"world": "MAIN"`, Chrome 111 or later), because they read the session token the page holds, the same way a userscript manager runs them.
+
+1. Open `chrome://extensions` (in Edge, `edge://extensions`) and turn on **Developer mode**.
+2. Click **Load unpacked** and choose this folder, `cornerstone-userscripts`.
+3. Reload Reporting 2.0. The buttons appear at the bottom left.
+
+After you change a script, click the reload arrow on the extension's card, then reload Reporting 2.0.
+
+To give the extension to another administrator, run the packaging script. It copies only the extension's six files (the manifest, the two scripts and three icons) to `dist\csod-report-settings-extension\` and zips them as `dist\csod-report-settings-extension-<version>.zip`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\package-extension.ps1
+```
+
+They unzip it and use **Load unpacked** on the unzipped folder. Your organization's browser policy may block extensions that do not come from the Chrome Web Store, or Developer mode itself. If so, ask IT to allow the extension. Publishing to the Web Store (or a private listing for the organization) needs the zip plus a developer account.
+
+Raise `"version"` in manifest.json when you share a new copy, so people can tell which one they have.
+
+#### Chrome Web Store
+
+The extension is listed as **Report Settings Toolkit for Cornerstone Reporting 2.0**. The name says what it works with, and the listing states that it is not an official Cornerstone product. [store/](store/) holds everything a Web Store submission needs:
+
+- [store/listing.md](store/listing.md): every field of the Developer Dashboard, ready to paste. It covers the description, category, single purpose, permission justification, data-usage answers, distribution and reviewer notes, plus a checklist to work through before you submit.
+- [store/PRIVACY.md](store/PRIVACY.md): the privacy policy. The listing links to it here on GitHub.
+- [store/images/](store/images/): the 128 × 128 store icon, three 1280 × 800 screenshots, and the 440 × 280 and 1400 × 560 promo tiles. The screenshots show the real dialogs on a fictional report, with no company data.
+
+Upload the zip that `package-extension.ps1` builds.
+
+### As userscripts (Violentmonkey or Tampermonkey)
+
+The scripts work in any userscript manager. They use `@grant none` and need no special permissions.
+
+1. Install Violentmonkey or Tampermonkey in Edge or Chrome. If the manager's extension details page has an **Allow user scripts** switch, turn it on. Newer Chrome versions need this for userscripts to run.
+2. Open the manager's dashboard and add a new script: in Violentmonkey, **+** then **New**; in Tampermonkey, **+**. Replace the template with a script's contents and save. Do this once for each script.
+3. Reload Reporting 2.0.
+
+To update a script, open it in the dashboard, replace its contents with the new file, and save.
+
+If you switch to the Chrome extension, turn both scripts off in the manager first.
+
+## What gets copied
+
+The scripts use the report builder's own API (`/reportarchitect/rctmetaaws/metaapi/v1`), with the session token the page already holds, so the file holds everything the builder saves:
+
+- Data source (join map), title, description
+- Columns, with renamed titles and aggregations
+- Filters and exception filters, with AND/OR groups, operators, default values, and required, visible and editable flags
+- Sorting, summary (grouping) and the chart
+- Options: distinct rows, field prefix, report header, filter criteria, auto run, summary rows, grand summary, owner constraints, currency, publish to dashboards
+- Sharing and the delivery schedule
+- Viewer and snapshot (Excel) preferences
+
+When it imports, the script removes every ID that belongs to the source report (filter, filter value, sort and share row IDs) so Cornerstone creates new ones. Columns are matched by column ID and entity ID, which are the same for every report in a portal.
+
+## Calculated fields
+
+A calculated field is stored in a report as a column ID, and each portal numbers its calculated fields separately. ID 815 in production can be a different field in pilot, or not exist there. So the export also saves the name and formula of each calculated field the report uses. Before saving, the import checks them against the calculated fields you can see in the portal you import into:
+
+| Result | What the import does |
+|---|---|
+| Same ID and same name | Uses it as it is. |
+| Same name under another ID | Switches the columns, filters, sorts and chart to that ID. |
+| More than one field with the name | Leaves it out. |
+| The ID belongs to a different field and no field has the name | Leaves it out, so the report does not quietly use the wrong field. |
+| Not found | Leaves it out. |
+
+Names are matched without regard to case or extra spaces. When a matched field's formula differs from the one in the file, the dialog says so but still uses the field. When any field would be left out, the dialog lists it with the columns, filters, sorting and chart that use it. You must tick a box to import without it. Leaving out a filter keeps the AND/OR groups balanced. Leaving out a field the chart uses removes the chart.
+
+### Creating missing calculated fields
+
+When a field the report uses is not found, the dialog can offer **Create the missing fields here from the formulas in the file**. This needs a file from export version 1.3 or later, which also saves the fields that other fields' formulas use.
+
+- Fields are created first, then the report is saved with their new IDs. A field that another field's formula uses is created first.
+- Formulas store field references as `[entity].[column]`. References to calculated fields are switched to the IDs in this portal. Standard Cornerstone fields keep their IDs. Custom fields have different IDs in each portal, so the dialog warns when a formula uses one.
+- When you import into another portal, the dialog warns about each field to be created whose formula contains the source portal's address (for example a deep link built on `https://yourportal.csod.com/...`). Links from those fields would still lead to the source portal. The result message repeats the warning, so you can fix those formulas in Reporting 2.0 afterwards.
+- New fields are private to you. Tick **Make them public** to keep the source's public setting. Public fields appear in everyone's field list.
+- A field is not offered when its name matches more than one field here, when the file has no formula for it, or when its formula needs another field that cannot be found or created. The dialog gives the reason, and the field is left out as before.
+- If Cornerstone rejects a formula, the import stops before the report is saved. The message names any fields already created; they are kept, so delete them in Reporting 2.0 if you do not need them.
+
+Files from an earlier export (version 1.0) have no formulas. They are matched by name only, from each column's default title. Private calculated fields that belong to someone else are not visible to you, so they count as not found.
+
+## Report recipe
+
+**Export recipe** writes instructions that another administrator can follow to build the report by hand, without a userscript. Use it to post how a report is set up (for example in the Cornerstone community) or to document a report. It covers, in order:
+
+1. **Before you start**: the data source, the report's size, and any custom fields it uses, with each field's type. Custom fields exist per portal, so the reader must find or create an equivalent.
+2. **Create the calculated fields**: name, description, output format, decimal points, time zone and public settings, and the formula. Fields come in the order to create them, so a field another formula uses comes first. Formulas are rewritten from IDs (`[42].[-76]`) to the names the formula editor accepts (`[Transcript].[Transcript Completed Date]`). Any reference it cannot name stays as an ID and is listed. A formula with a web address in it gets a note to change the address.
+3. **Create the report**, **Add the columns** (with renamed titles and aggregations), **Add the filters** (operators, default values, AND/OR, parentheses, required/hidden/locked flags, plus a `Logic: (1 OR 2) AND 3` line), sorting, summary, chart and report options, then **Save the report** with its title and description. Reporting 2.0 sets the data source from the fields, so the recipe does not ask the reader to choose one. It names the data source to pick only for when Reporting 2.0 asks on the first save, which happens when more than one data source fits.
+4. The exporting user's viewer and snapshot settings, then sharing and delivery, all optional. Sharing and delivery give counts only, never names.
+
+Filter values are shown by name. The script looks up list labels (for example `Active` rather than `1`), training titles and organizational units through the same services the report builder uses. Fields are named as `Section > Field`, the way the designer's field list groups them.
+
+**Detail** has two levels. Your browser remembers which one you chose.
+
+- **Step-by-step instructions**: everything above, for someone new to building reports. See [sample-recipe.md](sample-recipe.md).
+- **Settings only (for experienced admins)**: the same settings, about half as long. It has no steps, explanations, "Create" or "Save" instructions. The data source, description and export date go in a list under the title. Each calculated field's settings fit on one line above its formula. Download saves it as `… settings summary`. See [sample-settings-summary.md](sample-settings-summary.md).
+
+The dialog offers three formats:
+
+- **Formatted**: best for forum posts, email and Word. **Copy** keeps headings, lists and tables when you paste into a rich text editor. **Download** saves an `.html` file.
+- **Markdown**: downloads as `.md`.
+- **Plain text**: downloads as `.txt`.
+
+**Leave out people's names** is on by default: people chosen in user filters appear as "2 people (names left out)". **Include field IDs** adds `[section].[field]` IDs. They help within one portal; standard field IDs are the same in every portal, but custom and calculated field IDs are not. Check the recipe before you post it: it names the trainings, organizational units and other values in the filters, and every formula.
+
+## Import options
+
+- **A new report**: created in My Reports with the title you enter.
+- **The report open now**: replaces every setting of the saved report open in the designer. Unsaved changes in the designer are lost.
+- **Copy sharing**: on by default. When it is off, a new report is not shared and a replaced report keeps its current sharing.
+- **Copy delivery schedule**: off by default, because the copy would email the same people on the same schedule.
+- **Copy viewer and snapshot settings**: copies the snapshot/Excel settings (report header, filter criteria, grand summary, notify, row count) and the viewer settings (auto refresh, filters, chart, grid). Saved filter and sort choices in those preferences are not copied. Preferences belong to you, not to the report, so other people who open the report keep their own.
+- **Choose items before importing**: changes **Import** to **Next**, which opens a second step. Your browser remembers this choice. The second step lists every column, filter, exception filter, sort, summary row, the chart, the description and each report option, each with a checkbox. Every section has **All** and **None**. Nothing is saved until you click **Import** there. **Back** returns to the first step and keeps your ticks, and **Cancel** stops without saving.
+  - An unticked filter is removed with its AND/OR groups kept balanced.
+  - An unticked report option or description keeps the value of the report being replaced. A new report gets the builder's default.
+  - A sort, summary row or chart that needs an unticked column is greyed out and left out.
+  - You must keep at least one column.
+
+## Limits
+
+- Export saves the **last saved** version. Save the report first.
+- Between portals (for example production and pilot), custom fields and the people, OUs and trainings named in filters and shares may not exist. The import dialog warns when a file comes from another portal. Only calculated fields are matched; the rest is not checked.
+- The import creates calculated fields only when you tick the box to create them.
+- Conditional column colors (palettes) are stored separately and are not copied.
+- If Cornerstone changes the API, an import shows the server's error message and saves nothing.
+
+## Tested
+
+The scripts were built from the report builder's code (Reporting 2.0 version 26.3.1) and tested in December 2026.
+
+| Feature | Tested |
+|---|---|
+| Export, and import as a new report | Live portal |
+| Calculated fields found by name in the same portal | Live portal |
+| Creating missing calculated fields in another portal | Live portal |
+| Choosing items before importing | Live portal |
+| Report recipe, including all name lookups | Live portal |
+| Chrome extension: export, recipe and import | Live portal |
+| Switching a calculated field to another ID, leaving out missing fields | Offline tests only |
+| Copying viewer and snapshot preferences | Offline tests only |
+| Recipe lookups for training, OU and custom-field names | Offline tests only |
+| **Replace the report open now**, copying the delivery schedule | Not yet tested |
+
+If a recipe lookup fails, the recipe shows that value by ID, and the browser console names the lookup.
+
+## Support
+
+Report problems or ask questions on the [Issues page](https://github.com/willswordsatwork/cornerstone-userscripts/issues). Do not attach export files or recipes from your portal unless you have checked them: they can name trainings, organizational units and formulas.
+
+This is an independent tool. It is not affiliated with, endorsed by or supported by Cornerstone OnDemand, Inc. Cornerstone is a trademark of its owner.
