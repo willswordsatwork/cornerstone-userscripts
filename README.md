@@ -163,3 +163,7 @@ If a recipe lookup fails, the recipe shows that value by ID, and the browser con
 Report problems or ask questions on the [Issues page](https://github.com/willswordsatwork/cornerstone-userscripts/issues). Do not attach export files or recipes from your portal unless you have checked them: they can name trainings, organizational units and formulas.
 
 This is an independent tool. It is not affiliated with, endorsed by or supported by Cornerstone OnDemand, Inc. Cornerstone is a trademark of its owner.
+
+## License
+
+[MIT](LICENSE). You may use, copy, change and share the scripts, including in your own tools, as long as you keep the copyright and license notice.
