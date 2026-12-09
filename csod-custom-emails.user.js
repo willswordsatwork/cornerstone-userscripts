@@ -3,7 +3,7 @@
 // @namespace    report-settings-toolkit
 // @homepageURL  https://github.com/willswordsatwork/cornerstone-userscripts
 // @supportURL   https://github.com/willswordsatwork/cornerstone-userscripts/issues
-// @version      2.1.0
+// @version      2.2.0
 // @description  Adds "Export emails" and "Import emails" buttons wherever Cornerstone edits custom emails (ILT sessions, curricula, materials, online training and other learning objects), and "Export this email" and "Import into this email" buttons to an open email, including the admin emails under Email Administration. Export saves custom emails to a JSON file; import adds them to another item or fills in the open email.
 // @match        https://*.csod.com/LMS/*
 // @match        https://*.csod.com/Email/*
@@ -302,12 +302,20 @@
 
   // ---------------------------------------------------------------- export
 
-  async function exportEmails(progress) {
+  // stop: optional { cancelled } flag, checked between emails so the server
+  // is always left on the email list, never inside an open email.
+  async function exportEmails(progress, stop) {
     let doc = document;
     if (isEditing(doc)) throw new Error('An email is open. Click Back to return to the email list, then export.');
     const list = parseList(doc);
     const all = list.events.flatMap(ev => ev.emails.map(em => ({ ev, em })));
-    if (!all.length) throw new Error('This ' + itemName() + ' has no emails in its list to export.');
+    if (!all.length) {
+      const what = itemName();
+      throw new Error(list.emailOption && list.emailOption !== 'UseCustomEmails'
+        ? 'This ' + what + ' does not use Custom Emails, so it has no custom emails to export. Export reads the emails in the Custom Emails list on this page.'
+        : 'No emails are showing in this ' + what + '\'s email list. Export reads only the emails you can see in the list on this page, so the ' + what +
+          ' must use Custom Emails and its emails must be showing (expand any collapsed triggers). Then click Export emails again.');
+    }
 
     const out = {
       format: FORMAT,
@@ -320,6 +328,7 @@
     };
     let i = 0;
     for (const { ev, em } of all) {
+      if (stop && stop.cancelled) { out.stopped = { done: out.emails.length, total: all.length }; break; }
       progress('Reading ' + (++i) + ' of ' + all.length + ': ' + em.title);
       const ed = await post(doc, em.editTarget);
       if (!isEditing(ed)) throw new Error('Could not open "' + em.title + '".');
@@ -490,23 +499,36 @@
     return { doc, pairs, result: { single: true, title: em.title, notes } };
   }
 
-  async function importEmails(file, chosen, progress) {
-    let doc = document;
+  // Choose "Custom Emails" in the background. On System Defaults or No Emails,
+  // Cornerstone leaves the triggers off the page; this brings them (and the
+  // default emails it copies in) into the returned page. Nothing is saved.
+  async function switchToCustom(doc, progress) {
+    const custom = $q(doc, 'input[name$="$EmailOption"][value="UseCustomEmails"]');
+    if (!custom) throw new Error('This page has no "Custom Emails" option.');
+    if (custom.checked) return doc;
+    progress('Turning on Custom Emails');
+    const next = await post(doc, postbackTarget(custom) || custom.name.replace(/EmailOption$/, 'UseCustomEmails'),
+      [[custom.name, 'UseCustomEmails']]);
+    if (!parseList(next).events.length) throw new Error('Cornerstone did not show the Custom Emails triggers after switching to Custom Emails. Choose Custom Emails on the page, then import.');
+    return next;
+  }
+
+  // startDoc: the list to import into; a page already switched by switchToCustom.
+  async function importEmails(file, chosen, progress, stop, startDoc) {
+    let doc = startDoc || document;
     if (isEditing(doc)) throw new Error('An email is open. Click Back to return to the email list, then import.');
     const result = { added: [], skipped: [], failed: [], notes: [] };
     const samePortal = !file.portal || file.portal === location.hostname;
 
-    const custom = $q(doc, 'input[name$="$EmailOption"][value="UseCustomEmails"]');
-    if (!custom) throw new Error('This page has no "Custom Emails" option.');
-    if (!custom.checked) {
-      progress('Turning on Custom Emails');
-      doc = await post(doc, postbackTarget(custom) || custom.name.replace(/EmailOption$/, 'UseCustomEmails'),
-        [[custom.name, 'UseCustomEmails']]);
-    }
+    if (!startDoc) doc = await switchToCustom(doc, progress);
 
     let i = 0;
     for (const em of chosen) {
       const label = em.trigger.title + ' › ' + em.title;
+      if (stop && stop.cancelled) {
+        result.stopped = chosen.slice(i).map(x => x.trigger.title + ' › ' + x.title);
+        break;
+      }
       progress('Adding ' + (++i) + ' of ' + chosen.length + ': ' + em.title);
       const t = findTrigger(parseList(doc), em.trigger);
       if (!t || !t.addTarget) { result.failed.push(label + ': this ' + itemName() + ' has no such trigger.'); continue; }
@@ -602,13 +624,16 @@
       return;
     }
     const off = r.deactivated || [];
+    const stopped = r.stopped || [];
     const nodes = [
-      el('p', { textContent: r.added.length + ' added, ' + r.skipped.length + ' skipped, ' + r.failed.length + ' failed' + (off.length ? ', ' + off.length + ' turned off.' : '.') }),
+      el('p', { textContent: r.added.length + ' added, ' + r.skipped.length + ' skipped, ' + r.failed.length + ' failed' + (off.length ? ', ' + off.length + ' turned off' : '') + (stopped.length ? ', ' + stopped.length + ' not added (cancelled).' : '.') }),
+      stopped.length ? el('div', { className: 'csod-se-warn', textContent: 'You cancelled the import. The emails added before that are kept.' + (r.turnOffSkipped ? ' No emails were turned off.' : '') }) : null,
       r.added.length || off.length ? el('div', { className: 'csod-se-warn', textContent: 'Check the emails in the list, then click Save (or Next) on the ' + itemName() + ' as you normally would.' + (off.length ? ' Turned-off emails are unticked in the Active column until you save.' : '') }) : null,
       listBlock('Added', r.added),
       listBlock('Turned off (not in the file)', off),
       listBlock('Skipped', r.skipped),
       listBlock('Failed', r.failed),
+      listBlock('Not added (cancelled)', stopped),
       listBlock('Do these by hand', r.notes)
     ].filter(Boolean);
     dialog('Email import', nodes, [{ text: 'Close' }]);
@@ -624,8 +649,20 @@
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }
 
+  // On System Defaults or No Emails, look at the Custom Emails list first (in
+  // the background) so the dialog can match triggers and spot copied-in defaults.
   function chooseEmails(file) {
-    const list = parseList(document);
+    const opt = parseList(document).emailOption;
+    if (opt === 'UseCustomEmails') { showChooser(file, document); return; }
+    run(async progress => {
+      const doc = await switchToCustom(document, progress);
+      showChooser(file, doc, opt);
+    });
+  }
+
+  function showChooser(file, listDoc, wasOption) {
+    const switched = listDoc !== document;
+    const list = parseList(listDoc);
     const samePortal = !file.portal || file.portal === location.hostname;
     const rows = file.emails.map(em => {
       const t = findTrigger(list, em.trigger);
@@ -643,16 +680,18 @@
     const nodes = [
       el('p', { textContent: 'Exported ' + (file.exportedAt || '').slice(0, 10) + ' from ' + (file.portal || 'an unknown portal') + '. Choose the emails to add to this ' + itemName() + '.' }),
       samePortal ? null : el('div', { className: 'csod-se-warn', textContent: 'This file comes from another portal. Availability (OUs) will not be copied; you will get a list to set by hand.' }),
-      list.emailOption !== 'UseCustomEmails' ? el('div', { className: 'csod-se-warn', textContent: 'This ' + itemName() + ' will be switched to Custom Emails.' }) : null,
+      switched ? el('div', { className: 'csod-se-warn', textContent: 'This ' + itemName() + ' uses ' +
+        (wasOption === 'UseNoEmail' ? 'No Emails' : 'System Defaults') + '. Importing switches it to Custom Emails. ' +
+        'The list below is checked against the Custom Emails triggers, including any default emails Cornerstone copies in when it switches. Nothing changes unless you click Import.' }) : null,
       ...rows.map(r => r.node)
     ].filter(Boolean);
 
     // Option: turn off active emails that the file does not have.
-    const current = list.emailOption === 'UseCustomEmails' ? notInFile(document, file) : null;
+    const current = notInFile(listDoc, file);
     const turnOff = el('input', { type: 'checkbox' });
-    const offNote = current
-      ? (current.length ? 'These are on now: ' + current.map(x => x.label).join('; ') + '.' : 'Every active email in this ' + itemName() + ' is in the file, so none would be turned off now.')
-      : 'This includes the default emails Cornerstone copies in when it switches the ' + itemName() + ' to Custom Emails.';
+    const offNote = current.length
+      ? (switched ? 'After switching, these would be on: ' : 'These are on now: ') + current.map(x => x.label).join('; ') + '.'
+      : 'Every active email in this ' + itemName() + ' is in the file, so none would be turned off now.';
     nodes.push(el('label', { className: 'csod-se-row', style: 'margin-top:10px;border-top:2px solid #e0e0e0;padding-top:10px' }, turnOff,
       el('span', {}, el('b', { textContent: 'Turn off emails that are not in the file' }),
         el('small', { textContent: 'Unticks Active for every email in this ' + itemName() + ' that is on but is not in the file (matched by trigger and title). ' + offNote }))));
@@ -663,9 +702,11 @@
         const chosen = rows.filter(r => r.box.checked).map(r => r.em);
         if (!chosen.length && !turnOff.checked) return;
         close();
-        await run(async progress => {
-          const { doc, result, changed } = await importEmails(file, chosen, progress);
-          const off = turnOff.checked ? notInFile(doc, file) : [];
+        await run(async (progress, stop) => {
+          const { doc, result, changed } = await importEmails(file, chosen, progress, stop, switched ? listDoc : null);
+          // Cancelled: keep what was added, but turn nothing off.
+          if (result.stopped && turnOff.checked) result.turnOffSkipped = true;
+          const off = turnOff.checked && !result.stopped ? notInFile(doc, file) : [];
           result.deactivated = off.map(x => x.label);
           if (changed || off.length) {
             sessionStorage.setItem(RESULT_KEY, JSON.stringify(result));
@@ -674,7 +715,7 @@
             return true;
           }
           showResult(result);
-        });
+        }, { cancellable: true });
       } }
     ]);
   }
@@ -713,23 +754,43 @@
   }
 
   let busy = false;
-  let statusEl, buttons = [];
+  let statusEl, cancelBtn, buttons = [];
+  let stopFlag = null;
 
-  async function run(task) {
+  // opts.cancellable shows the Cancel button while the task runs. The task gets
+  // a { cancelled } flag and stops at its next safe point (between emails).
+  async function run(task, opts) {
     if (busy) return;
     busy = true;
     buttons.forEach(b => { b.disabled = true; });
+    const stop = { cancelled: false };
+    stopFlag = stop;
+    if (opts && opts.cancellable) {
+      cancelBtn.disabled = false;
+      cancelBtn.textContent = 'Cancel';
+      cancelBtn.style.display = '';
+    }
     const progress = t => { statusEl.textContent = t; };
     let keepBusy = false;
     try {
-      keepBusy = await task(progress) === true;
+      keepBusy = await task(progress, stop) === true;
       if (!keepBusy) progress('');
     } catch (e) {
       progress('');
       dialog('Something went wrong', [el('p', { textContent: e.message || String(e) })], [{ text: 'Close' }]);
     } finally {
+      cancelBtn.style.display = 'none';
+      stopFlag = null;
       if (!keepBusy) { busy = false; buttons.forEach(b => { b.disabled = false; }); }
     }
+  }
+
+  function cancelRun() {
+    if (!stopFlag || stopFlag.cancelled) return;
+    stopFlag.cancelled = true;
+    cancelBtn.disabled = true;
+    cancelBtn.textContent = 'Stopping…';
+    if (statusEl.textContent) statusEl.textContent += ' (stopping after this one…)';
   }
 
   function pickFile(onFile) {
@@ -762,6 +823,9 @@
     const exp = el('button', { type: 'button', className: 'csod-se-btn', textContent: editing ? 'Export this email' : 'Export emails' });
     const imp = el('button', { type: 'button', className: 'csod-se-btn sec', textContent: editing ? 'Import into this email' : 'Import emails' });
     statusEl = el('span', { className: 'csod-se-status' });
+    cancelBtn = el('button', { type: 'button', className: 'csod-se-btn sec', textContent: 'Cancel' });
+    cancelBtn.style.display = 'none';
+    cancelBtn.addEventListener('click', cancelRun);
     buttons = [exp, imp];
     let anchor;
     if (editing) {
@@ -775,12 +839,26 @@
       imp.addEventListener('click', () => { if (!busy) pickFile(chooseOne); });
     } else {
       anchor = $q(document, 'input[name$="$EmailOption"]').closest('table') || $q(document, 'input[name$="$EmailOption"]').parentElement;
-      exp.addEventListener('click', () => run(async progress => {
-        download(await exportEmails(progress));
-      }));
+      exp.addEventListener('click', () => run(async (progress, stop) => {
+        const out = await exportEmails(progress, stop);
+        if (!out.stopped) { download(out); return; }
+        const { done, total } = out.stopped;
+        delete out.stopped;
+        if (!done) {
+          dialog('Export cancelled', [el('p', { textContent: 'No emails were read, so there is nothing to download.' })], [{ text: 'Close' }]);
+          return;
+        }
+        dialog('Export cancelled', [
+          el('p', { textContent: 'Stopped after reading ' + done + ' of ' + total + ' emails.' }),
+          el('p', { textContent: 'Download a file with the ' + done + ' email' + (done === 1 ? '' : 's') + ' read so far?' })
+        ], [
+          { text: 'Discard', secondary: true },
+          { text: 'Download ' + done, onClick: close => { close(); download(out); } }
+        ]);
+      }, { cancellable: true }));
       imp.addEventListener('click', () => { if (!busy) pickFile(chooseEmails); });
     }
-    anchor.parentNode.insertBefore(el('div', { className: 'csod-se-bar' }, exp, imp, statusEl), anchor);
+    anchor.parentNode.insertBefore(el('div', { className: 'csod-se-bar' }, exp, imp, statusEl, cancelBtn), anchor);
 
     const saved = sessionStorage.getItem(RESULT_KEY);
     if (saved) {
