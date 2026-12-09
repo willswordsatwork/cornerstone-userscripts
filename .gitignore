@@ -6,6 +6,8 @@ dist/
 *recipe*.html
 *recipe*.txt
 *settings summary*
+*session-emails*.json
+*cornerstone-emails*.json
 
 # Editor and OS files
 .vscode/

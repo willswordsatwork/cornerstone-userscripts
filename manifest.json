@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Report Settings Toolkit for Cornerstone Reporting 2.0",
-  "short_name": "Report Kit",
-  "version": "1.6.1",
-  "description": "Export, import and document Cornerstone Reporting 2.0 report settings. Copy reports between portals and share build recipes.",
+  "name": "Copy Kit for Cornerstone",
+  "short_name": "Copy Kit",
+  "version": "2.0.0",
+  "description": "Export, import and document Cornerstone Reporting 2.0 reports and custom emails. Copy them between portals, sessions and courses.",
   "minimum_chrome_version": "111",
   "icons": {
     "16": "icons/icon16.png",
@@ -12,10 +12,26 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://*.csod.com/Analytics/ReportBuilder/*"],
-      "js": ["csod-report-settings-export.user.js", "csod-report-settings-import.user.js"],
+      "matches": [
+        "https://*.csod.com/Analytics/ReportBuilder/*"
+      ],
+      "js": [
+        "csod-report-settings-export.user.js",
+        "csod-report-settings-import.user.js"
+      ],
       "run_at": "document_idle",
       "all_frames": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://*.csod.com/LMS/*",
+        "https://*.csod.com/Email/*"
+      ],
+      "js": [
+        "csod-custom-emails.user.js"
+      ],
+      "run_at": "document_idle",
       "world": "MAIN"
     }
   ]

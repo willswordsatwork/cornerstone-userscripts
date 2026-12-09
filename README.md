@@ -1,11 +1,12 @@
 # Cornerstone Reporting 2.0 settings userscripts
 
-Two userscripts that copy a Reporting 2.0 report's settings through a JSON file. They also install together as one Chrome or Edge extension (see [Install](#install)).
+Userscripts that copy Cornerstone settings through a JSON file: two for Reporting 2.0 report settings, and one for custom emails (ILT sessions, curricula, materials, online training and other learning objects). They also install together as one Chrome or Edge extension (see [Install](#install)).
 
 | Script | What it adds |
 |---|---|
 | [csod-report-settings-export.user.js](csod-report-settings-export.user.js) | An **Export settings** button (bottom left) in the designer and viewer. It saves the report's last saved definition and its viewer preferences as `<title> (report <id>) settings <date>.json`. An **Export recipe** button writes step-by-step instructions for building the report by hand (see [Report recipe](#report-recipe)). |
 | [csod-report-settings-import.user.js](csod-report-settings-import.user.js) | An **Import settings** button on every Reporting 2.0 page. It reads an export file and either creates a new report in My Reports or replaces the settings of the saved report open in the designer. |
+| [csod-custom-emails.user.js](csod-custom-emails.user.js) | **Export emails** and **Import emails** buttons wherever Cornerstone edits custom emails, and **Export this email** and **Import into this email** on an open email. Export saves custom emails to `cornerstone-emails-<date>.json`; import adds them to another item or fills in the open email (see [Custom emails](#custom-emails)). |
 
 ## Install
 
@@ -13,15 +14,14 @@ Use one of the two options below, not both. If both run, every button appears tw
 
 ### As a Chrome or Edge extension
 
-This folder is also an extension. It is in the Chrome web store here: https://chromewebstore.google.com/detail/report-settings-toolkit-f/hmabamidjdfahghhpfpppnaneodcnfdb?authuser=0&hl=en [manifest.json](manifest.json) loads both scripts, unchanged, into Reporting 2.0 pages, so the extension and the userscripts share one copy of the code. It needs no permissions. It runs the scripts inside the page itself (`"world": "MAIN"`, Chrome 111 or later), because they read the session token the page holds, the same way a userscript manager runs them.
-
+This folder is also an extension, and it is [in the Chrome Web Store](https://chromewebstore.google.com/detail/report-settings-toolkit-f/hmabamidjdfahghhpfpppnaneodcnfdb). [manifest.json](manifest.json) loads the scripts, unchanged, into Reporting 2.0 pages and the LMS and Email Administration pages where custom emails are edited, so the extension and the userscripts share one copy of the code. It needs no permissions. It runs the scripts inside the page itself (`"world": "MAIN"`, Chrome 111 or later), because they read the session token the page holds, the same way a userscript manager runs them.
 1. Open `chrome://extensions` (in Edge, `edge://extensions`) and turn on **Developer mode**.
 2. Click **Load unpacked** and choose this folder, `cornerstone-userscripts`.
 3. Reload Reporting 2.0. The buttons appear at the bottom left.
 
 After you change a script, click the reload arrow on the extension's card, then reload Reporting 2.0.
 
-To give the extension to another administrator, run the packaging script. It copies only the extension's six files (the manifest, the two scripts and three icons) to `dist\csod-report-settings-extension\` and zips them as `dist\csod-report-settings-extension-<version>.zip`:
+To give the extension to another administrator, run the packaging script. It copies only the extension's seven files (the manifest, the three scripts and three icons) to `dist\csod-report-settings-extension\` and zips them as `dist\csod-report-settings-extension-<version>.zip`:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\package-extension.ps1
@@ -33,11 +33,11 @@ Raise `"version"` in manifest.json when you share a new copy, so people can tell
 
 #### Chrome Web Store
 
-The extension is listed as **Report Settings Toolkit for Cornerstone Reporting 2.0**. The name says what it works with, and the listing states that it is not an official Cornerstone product. [store/](store/) holds everything a Web Store submission needs:
+The extension is listed as **Copy Kit for Cornerstone**. The name says what it works with, and the listing states that it is not an official Cornerstone product. [store/](store/) holds everything a Web Store submission needs:
 
 - [store/listing.md](store/listing.md): every field of the Developer Dashboard, ready to paste. It covers the description, category, single purpose, permission justification, data-usage answers, distribution and reviewer notes, plus a checklist to work through before you submit.
 - [store/PRIVACY.md](store/PRIVACY.md): the privacy policy. The listing links to it here on GitHub.
-- [store/images/](store/images/): the 128 × 128 store icon, three 1280 × 800 screenshots, and the 440 × 280 and 1400 × 560 promo tiles. The screenshots show the real dialogs on a fictional report, with no company data.
+- [store/images/](store/images/): the 128 × 128 store icon, five 1280 × 800 screenshots (three of reports, one of the email import, and one showing where the buttons are), and the 440 × 280 and 1400 × 560 promo tiles. The screenshots show the real dialogs on fictional data, with no company data.
 
 Upload the zip that `package-extension.ps1` builds.
 
@@ -157,6 +157,46 @@ The scripts were built from the report builder's code (Reporting 2.0 version 26.
 | **Replace the report open now**, copying the delivery schedule | Not yet tested |
 
 If a recipe lookup fails, the recipe shows that value by ID, and the browser console names the lookup.
+
+## Custom emails
+
+Cornerstone uses one shared email editor wherever custom emails are set up. The script runs on every LMS and Email page and adds its buttons wherever that editor is shown. It has been checked against:
+
+| Area | Page |
+|---|---|
+| ILT session, Emails step | `/LMS/ILT/NewUI/session_create_email.aspx` |
+| Curriculum, Emails | `/LMS/Admin/Curricula/NewUI/Emails.aspx` |
+| Material, Emails | `/LMS/Admin/Material/NewUI/Emails.aspx` |
+| Online course or other training, combined editor | `/LMS/Admin/NewUI/ManageTrainingEditCombined.aspx` |
+| Email Administration, one admin email | `/Email/AdminEmailEdit.aspx` |
+
+An admin email under **Email Administration** is a single email, not a list, so it gets only the one-email buttons (see [One email at a time](#one-email-at-a-time)). Other pages with the same editor (an ILT event, for example) should work too. Files can move between areas: for example, export from one curriculum and import into another, or into a session. Each area offers its own triggers and recipient roles. Emails on a trigger the target lacks are unticked, and recipients it doesn't offer are listed for you to add by hand.
+
+Two buttons appear above the email options.
+
+- **Export emails** opens each email in the list in the background, reads its form and saves all of them to one JSON file. For each email it records the trigger, title, active state, From and Reply-To addresses, type, timing (for reminders), language, condition, Send To, Cc, availability, subject, format and body. The page on screen does not change.
+- **Import emails** reads that file on another session, curriculum or other item and lists its emails. An email is unticked if this item already has an email with the same title on the same trigger, or doesn't have that trigger at all. For each ticked email the script does what you would do by hand: **Add Email** on the trigger, then add the recipients, Cc and availability, then fill in the rest and **Save**. If the item uses the default or no-email option, it switches to **Custom Emails** first. The page then reloads and shows what was added, skipped or failed, and anything left to do by hand.
+
+At the bottom of the import list, **Turn off emails that are not in the file** unticks **Active** for every email in this item that is on but isn't in the file. Emails are matched by trigger and title. Use it when the file should be the item's whole set of emails, for example to turn off the default emails Cornerstone copies in when an item switches to Custom Emails. The emails are only turned off, not removed, and the result lists them. You can tick this option without choosing any emails to import.
+
+After an import, check the emails, then click **Save** or **Next** on the session, curriculum or training as usual.
+
+### One email at a time
+
+When an email is open (after **Edit** or **Add Email**), two other buttons appear above its form:
+
+- **Export this email** saves the open email, including edits you have not saved yet, as `cornerstone-emails-<title> <date>.json`. It doesn't need to send anything to Cornerstone.
+- **Import into this email** fills in the open form from a file. If the file holds more than one email, you pick one (the one for the same trigger is chosen first). The script adds the recipients, Cc and availability, sets the other fields, and reloads the form with everything filled in. **It does not save the email**: check the form, then click **Save**. If the email already has recipients, they stay and the file's recipients are added to them.
+
+You can import a file into an email on a different trigger. Anything that trigger doesn't offer, such as a recipient role or reminder timing, is skipped and listed. Files from **Export this email** also work with **Import emails** on the list, and the other way round.
+
+The page has no API, so the script uses the same form posts as the page's own buttons. Some things it can't copy:
+
+- **Named people** in Send To or Cc are picked through a user search popup, and the page shows only their name, not their user ID. The import lists them, so you can add them by hand. Roles such as Student, Session instructors or Session attendees are copied.
+- **Availability** is copied by OU ID, so only within the same portal. From another portal, the import lists the OUs for you to set by hand.
+- If a trigger's form lacks a field the source had (for example, the reminder timing), that field is skipped and the import lists it.
+
+The export file contains the emails' full text and the names of anyone in Send To or Cc. `.gitignore` keeps `*cornerstone-emails*.json` and `*session-emails*.json` (the name older versions used) out of the repository.
 
 ## Support
 
