@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Copy Kit for Cornerstone",
   "short_name": "Copy Kit",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Export, import and document Cornerstone Reporting 2.0 reports and custom emails. Copy them between portals, sessions and courses.",
   "minimum_chrome_version": "111",
   "icons": {
