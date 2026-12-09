@@ -13,7 +13,7 @@ Use one of the two options below, not both. If both run, every button appears tw
 
 ### As a Chrome or Edge extension
 
-This folder is also an extension. [manifest.json](manifest.json) loads both scripts, unchanged, into Reporting 2.0 pages, so the extension and the userscripts share one copy of the code. It needs no permissions. It runs the scripts inside the page itself (`"world": "MAIN"`, Chrome 111 or later), because they read the session token the page holds, the same way a userscript manager runs them.
+This folder is also an extension. It is in the Chrome web store here: https://chromewebstore.google.com/detail/report-settings-toolkit-f/hmabamidjdfahghhpfpppnaneodcnfdb?authuser=0&hl=en [manifest.json](manifest.json) loads both scripts, unchanged, into Reporting 2.0 pages, so the extension and the userscripts share one copy of the code. It needs no permissions. It runs the scripts inside the page itself (`"world": "MAIN"`, Chrome 111 or later), because they read the session token the page holds, the same way a userscript manager runs them.
 
 1. Open `chrome://extensions` (in Edge, `edge://extensions`) and turn on **Developer mode**.
 2. Click **Load unpacked** and choose this folder, `cornerstone-userscripts`.
