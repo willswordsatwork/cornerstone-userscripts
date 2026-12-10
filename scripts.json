@@ -1,0 +1,44 @@
+[
+  {
+    "id": "report-export",
+    "name": "Report settings export",
+    "description": "Export settings and Export recipe buttons in the Reporting 2.0 designer and viewer.",
+    "where": "Reporting 2.0",
+    "files": ["csod-report-settings-export.user.js"],
+    "matches": ["https://*.csod.com/Analytics/ReportBuilder/*"],
+    "allFrames": true
+  },
+  {
+    "id": "report-import",
+    "name": "Report settings import",
+    "description": "Import settings button: create a report from an export file, or update the open one.",
+    "where": "Reporting 2.0",
+    "files": ["csod-report-settings-import.user.js"],
+    "matches": ["https://*.csod.com/Analytics/ReportBuilder/*"],
+    "allFrames": true
+  },
+  {
+    "id": "custom-emails",
+    "name": "Custom emails",
+    "description": "Export and import custom emails on ILT sessions, curricula, online training, other learning objects and Email Administration.",
+    "where": "LMS and Email Administration pages that edit custom emails",
+    "files": ["csod-custom-emails.user.js"],
+    "matches": ["https://*.csod.com/LMS/*", "https://*.csod.com/Email/*"]
+  },
+  {
+    "id": "learning-assignments",
+    "name": "Learning assignments and groups",
+    "description": "Export assignment details, with each group's criteria, and export a group's criteria from its page.",
+    "where": "Learning Assignment Tool and group pages",
+    "files": ["csod-learning-assignments.user.js"],
+    "matches": ["https://*.csod.com/phnx/driver.aspx*", "https://*.csod.com/ui/acl-admin-ui/*"]
+  },
+  {
+    "id": "video-link",
+    "name": "Video MP4 link",
+    "description": "Shows the direct MP4 and HLS links for the video on the Video Admin page.",
+    "where": "Video Admin",
+    "files": ["csod-mp4-video-link.user.js"],
+    "matches": ["https://*.csod.com/LMS/Video/Admin/VideoAdminAdd.aspx*"]
+  }
+]

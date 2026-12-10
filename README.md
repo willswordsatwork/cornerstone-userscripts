@@ -1,12 +1,14 @@
 # Cornerstone Reporting 2.0 settings userscripts
 
-Userscripts that copy Cornerstone settings through a JSON file: two for Reporting 2.0 report settings, and one for custom emails (ILT sessions, curricula, materials, online training and other learning objects). They also install together as one Chrome or Edge extension (see [Install](#install)).
+Userscripts that copy and document Cornerstone settings through files: two for Reporting 2.0 report settings, one for custom emails (ILT sessions, curricula, materials, online training and other learning objects), one that documents learning assignments, and one that shows the direct MP4 link of a video. They also install together as one Chrome or Edge extension (see [Install](#install)).
 
 | Script | What it adds |
 |---|---|
 | [csod-report-settings-export.user.js](csod-report-settings-export.user.js) | An **Export settings** button (bottom left) in the designer and viewer. It saves the report's last saved definition and its viewer preferences as `<title> (report <id>) settings <date>.json`. An **Export recipe** button writes step-by-step instructions for building the report by hand (see [Report recipe](#report-recipe)). |
 | [csod-report-settings-import.user.js](csod-report-settings-import.user.js) | An **Import settings** button on every Reporting 2.0 page. It reads an export file and either creates a new report in My Reports or replaces the settings of the saved report open in the designer. |
 | [csod-custom-emails.user.js](csod-custom-emails.user.js) | **Export emails** and **Import emails** buttons wherever Cornerstone edits custom emails, and **Export this email** and **Import into this email** on an open email. Export saves custom emails to `cornerstone-emails-<date>.json`; import adds them to another item or fills in the open email (see [Custom emails](#custom-emails)). |
+| [csod-learning-assignments.user.js](csod-learning-assignments.user.js) | An **Export assignment details** button in the Learning Assignment Tool: on an Assignment Summary for that assignment, and on Manage Learning Assignments for every assignment you tick, with the criteria of each group in the user criteria. On a group's page, an **Export group criteria** button. Each saves a readable HTML document, a JSON file, or both (see [Learning assignments](#learning-assignments)). |
+| [csod-mp4-video-link.user.js](csod-mp4-video-link.user.js) | A **Direct video link** box under the player on the Video Admin page, with the video's MP4 and HLS (.m3u8) links to copy or open (see [Video MP4 link](#video-mp4-link)). |
 
 ## Install
 
@@ -14,14 +16,20 @@ Use one of the two options below, not both. If both run, every button appears tw
 
 ### As a Chrome or Edge extension
 
-This folder is also an extension, and it is [in the Chrome Web Store](https://chromewebstore.google.com/detail/report-settings-toolkit-f/hmabamidjdfahghhpfpppnaneodcnfdb). [manifest.json](manifest.json) loads the scripts, unchanged, into Reporting 2.0 pages and the LMS and Email Administration pages where custom emails are edited, so the extension and the userscripts share one copy of the code. It needs no permissions. It runs the scripts inside the page itself (`"world": "MAIN"`, Chrome 111 or later), because they read the session token the page holds, the same way a userscript manager runs them.
+This folder is also an extension, and it is [in the Chrome Web Store](https://chromewebstore.google.com/detail/report-settings-toolkit-f/hmabamidjdfahghhpfpppnaneodcnfdb). [background.js](background.js) loads the scripts listed in [scripts.json](scripts.json), unchanged, into Reporting 2.0 pages, the LMS and Email Administration pages where custom emails are edited, the Learning Assignment Tool pages, the group pages and the Video Admin page, so the extension and the userscripts share one copy of the code. It asks for two permissions: **storage**, to keep the settings, and **scripting**, to load only the scripts that are switched on (see [Settings](#settings)). It runs the scripts inside the page itself (`"world": "MAIN"`, Chrome 111 or later), because they read the session token the page holds, the same way a userscript manager runs them.
 1. Open `chrome://extensions` (in Edge, `edge://extensions`) and turn on **Developer mode**.
 2. Click **Load unpacked** and choose this folder, `cornerstone-userscripts`.
 3. Reload Reporting 2.0. The buttons appear at the bottom left.
 
 After you change a script, click the reload arrow on the extension's card, then reload Reporting 2.0.
 
-To give the extension to another administrator, run the packaging script. It copies only the extension's seven files (the manifest, the three scripts and three icons) to `dist\csod-report-settings-extension\` and zips them as `dist\csod-report-settings-extension-<version>.zip`:
+#### Settings
+
+Click the Copy Kit icon in the browser toolbar (pin it from the puzzle-piece menu), or open **Details > Extension options** on its card, to switch each tool on or off: report settings export, report settings import, custom emails, learning assignments and groups, and the video MP4 link. A tool that is off is not loaded at all. A change applies the next time a Cornerstone page loads, so reload any open page. Every tool is on at first, and a tool added in a later version starts on.
+
+The choices are kept in Chrome's extension storage (`chrome.storage.sync`), so they follow you to other computers where you are signed in to the browser with sync on. To add a script to the extension, add it to [scripts.json](scripts.json) with its pages; the settings page and the packaging script read the same list.
+
+To give the extension to another administrator, run the packaging script. It copies only the extension's fourteen files (the manifest, scripts.json, background.js, the settings page's three files, the five scripts and three icons) to `dist\csod-report-settings-extension\` and zips them as `dist\csod-report-settings-extension-<version>.zip`:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\package-extension.ps1
@@ -51,7 +59,7 @@ The scripts work in any userscript manager. They use `@grant none` and need no s
 
 To update a script, open it in the dashboard, replace its contents with the new file, and save.
 
-If you switch to the Chrome extension, turn both scripts off in the manager first.
+If you switch to the Chrome extension, turn the scripts off in the manager first.
 
 ## What gets copied
 
@@ -199,6 +207,66 @@ The page has no API, so the script uses the same form posts as the page's own bu
 - If a trigger's form lacks a field the source had (for example, the reminder timing), that field is skipped and the import lists it.
 
 The export file contains the emails' full text and the names of anyone in Send To or Cc. `.gitignore` keeps `*cornerstone-emails*.json` and `*session-emails*.json` (the name older versions used) out of the repository.
+
+## Learning assignments
+
+The script adds an **Export assignment details** button to two pages of the Learning Assignment Tool (**Admin > Tools > Learning Assignment Tool**):
+
+| Page | What the button exports |
+|---|---|
+| **Assignment Summary** (View Summary on an assignment) | That assignment. The button is under its title. |
+| **Manage Learning Assignments** | Every assignment you tick. A box appears before each title, with **Select all on this page** and **Clear selection** next to the button. Ticks are kept while you search, filter and change page in the same tab. |
+
+You choose the format each time; the choice is remembered:
+
+- **HTML document**: readable, one section per assignment with a contents list at the top, and it prints with each assignment on its own page.
+- **JSON file**: every value, for comparing assignments or processing them elsewhere.
+
+Files are named `learning-assignment <id> <title> <date>` for one assignment and `learning-assignments <count> <date>` for several.
+
+For each assignment the export records:
+
+- **Summary:** title, description, ID, status (Active, Inactive, Processed…), type, recurrence, created date and by, the number of training items and assigned users, the training progress counts on the day you export, and, from the list page, the source.
+- **Removal and re-assignment settings** (dynamic assignments): dynamic removal, remove in-progress training, remove child LOs, dynamic reassignment, re-assign latest version.
+- **Setup:** every training item with its type, provider, current version, training hours, price and description, plus the comment.
+- **Options:** assignment type, workflow, enforce prerequisites, and the email settings.
+- **Schedule:** processing start date, frequency and end date, training start and due dates, and recurrence.
+- **Users:** each user criterion (group, organizational unit or user) with its ID, type, parent, owner, status, description and whether subordinates are included, plus assign new occurrence and maintain progress.
+- **Group criteria:** for each group in the user criteria, the group's own details and dynamic criteria (see [Group criteria](#group-criteria)).
+- **Modification history:** every entry.
+
+Learners are not exported, only the counts.
+
+The page has no API for this, and its sections load only when you expand them. So the script opens each Assignment Summary in a hidden frame, clicks each section's expand link, waits for it to load, pages through the training (Setup shows six at a time), and reads what Cornerstone shows. It only reads: it never clicks Copy, Edit or a toggle, and the page you are on stays as it was. An assignment takes a few seconds, longer with many training items. A **Cancel** button stops the export, and you can save the assignments read so far.
+
+Labels and values are taken as Cornerstone shows them, so settings it adds later still appear. If a section doesn't open, the export keeps the rest and notes what is missing. Training descriptions are as long as the page shows them; Cornerstone shortens long ones.
+
+### Group criteria
+
+Groups are kept in a separate part of Cornerstone, the **Manage Groups** and **View Group** pages (addresses starting `/ui/acl-admin-ui/app`). For each group in an assignment's user criteria, the export finds the group by its Group ID and reads its page the same way, in a hidden frame:
+
+- **Details:** title, description, status, freeze group processing, Group ID, parent, owner, creator, created date, member count and when it was last processed, and exclude absent members.
+- **Dynamic criteria:** each section, and in it each criterion's field, operator and values, joined by AND. A user who matches every criterion in any one section is a member. When a criterion has several values, the page shows only **View N selected**; the script opens that list, reads every value and closes it.
+
+To find a group, the script uses the group app's own search, `core-group-ui-bff/v1/groups` on Cornerstone's API host (for example `us.api.csod.com`), with the sign-in token the group app gets from its page. It reads that token from a hidden Manage Groups page, uses it only for these searches, and never saves it. A group used by several assignments is read once per export. If a group can't be found or read, the export keeps the rest and says so under that group.
+
+On a group's own page (**View Group**), an **Export group criteria** button under the page title exports that group alone, with the same details and criteria. It reads the page you are on, so you see each **View N selected** list open and close. Files are named `group <Group ID> <date>`.
+
+- **Manually added and manually excluded members:** each person's name, user ID, user name, manager and status, read from every page of the list. A group built by hand (a cohort, say) is defined by these people, so they are part of the export.
+
+Members who belong through the dynamic criteria are not listed, only the count.
+
+The files name the people who created or changed each assignment, group owners and creators, and any users in the user criteria. `.gitignore` keeps `learning-assignment*.json`, `learning-assignment*.html`, `group *.json` and `group *.html` out of the repository.
+
+## Video MP4 link
+
+On the Video Admin page (**LMS/Video/Admin/VideoAdminAdd.aspx**, where you add or edit a video), the script adds a **Direct video link** box under the player. It shows:
+
+- the file name the video was uploaded as and the name Cornerstone stored it under,
+- the **MP4** link and the **HLS stream (.m3u8)** link, each with **Open** and **Copy**,
+- when the links expire. They carry a signed token from Cornerstone's video host, so reload the page for fresh links.
+
+It reads the links from the player settings already in the page and sends nothing anywhere. Anyone who has a link can play the video until it expires, so share it with care.
 
 ## Support
 

@@ -1,6 +1,6 @@
 # Packages the Chrome extension for sharing.
 #
-# The extension is this folder: manifest.json loads the two userscripts as they are, so there is
+# The extension is this folder: background.js loads the userscripts as they are, so there is
 # one copy of the code for both a userscript manager (Violentmonkey, Tampermonkey) and Chrome. This script copies only the files the
 # extension needs into dist\ and zips them, so you can send the zip to another administrator.
 #
@@ -12,10 +12,13 @@ $root = $PSScriptRoot
 $manifest = Get-Content (Join-Path $root 'manifest.json') -Raw | ConvertFrom-Json
 $version = $manifest.version
 
-# 1. FILES the extension needs: the manifest, every content script it names, and its icons
-$files = @('manifest.json')
-foreach ($cs in $manifest.content_scripts) { $files += $cs.js }
+# 1. FILES the extension needs: the manifest, the background worker and settings page, every
+#    userscript scripts.json lists (background.js registers them), and the icons
+$files = @('manifest.json', 'scripts.json', $manifest.background.service_worker, $manifest.action.default_popup, 'settings.js', 'settings.css')
+$scripts = Get-Content (Join-Path $root 'scripts.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+foreach ($s in $scripts) { $files += $s.files }
 foreach ($p in $manifest.icons.PSObject.Properties) { $files += $p.Value }
+$files = $files | Select-Object -Unique
 foreach ($f in $files) {
     if (-not (Test-Path (Join-Path $root $f))) { throw "manifest.json names $f, but the file is missing." }
 }

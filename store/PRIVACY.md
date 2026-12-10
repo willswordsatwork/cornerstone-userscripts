@@ -2,7 +2,7 @@
 
 Effective date: 9 December 2026
 
-Copy Kit ("the extension") is a browser extension that exports, imports and documents Cornerstone administration settings: the settings of Reporting 2.0 reports, and custom emails. This policy explains what data it handles and what it does with it.
+Copy Kit ("the extension") is a browser extension that exports, imports and documents Cornerstone administration settings: the settings of Reporting 2.0 reports, custom emails, and learning assignments. It also shows the direct link of an uploaded video. This policy explains what data it handles and what it does with it.
 
 ## Summary
 
@@ -14,6 +14,11 @@ The extension runs only on Cornerstone portals, on pages whose addresses match:
 
 - `https://*.csod.com/Analytics/ReportBuilder/*` (Reporting 2.0), for the report features.
 - `https://*.csod.com/LMS/*` and `https://*.csod.com/Email/*`, for the email features. On these pages it does nothing unless the page shows Cornerstone's custom email editor.
+- `https://*.csod.com/phnx/driver.aspx*`, for the learning assignment export. On these pages it does nothing unless the page is Manage Learning Assignments or an Assignment Summary.
+- `https://*.csod.com/ui/acl-admin-ui/*` (Cornerstone's group pages), for the group criteria export. On these pages it does nothing unless the page is View Group.
+- `https://*.csod.com/LMS/Video/Admin/VideoAdminAdd.aspx` (Video Admin), for the video link.
+
+You can switch each tool off in the extension's settings; a tool that is off does not run at all.
 
 It does nothing on any other website.
 
@@ -21,12 +26,17 @@ It does nothing on any other website.
 
 | Data | How the extension uses it |
 |---|---|
-| Your Cornerstone session | On Reporting 2.0 pages, the page already holds a session token. The extension sends it only to that same Cornerstone portal, to read and save reports through Cornerstone's Reporting 2.0 API, as the report builder itself does. On email pages, the extension sends the same form requests as the page's own buttons, and your browser includes your Cornerstone sign-in with them as usual. The extension never stores your session or sends it anywhere else. |
+| Your Cornerstone session | On Reporting 2.0 pages, the page already holds a session token. The extension sends it only to that same Cornerstone portal, to read and save reports through Cornerstone's Reporting 2.0 API, as the report builder itself does. On email pages, the extension sends the same form requests as the page's own buttons, and your browser includes your Cornerstone sign-in with them as usual. To find the groups in an assignment's user criteria, it takes the session token Cornerstone's group pages hold and sends it only to Cornerstone's own API host for your portal's region (for example `us.api.csod.com`), to search groups by Group ID, as the group pages themselves do. The extension never stores your session or sends it anywhere else. |
 | Report definitions and calculated fields | Read from Cornerstone when you export, and saved to a file on your computer. Read from a file you choose when you import, and sent to your Cornerstone portal to create or update a report. |
 | Names of trainings, organizational units, users and list values | Looked up from your Cornerstone portal only to write a readable report recipe. By default, recipes leave out people's names. |
 | Custom email settings | When you export, the email's title, addresses, type, timing, language, condition, recipients, Cc, availability, subject and message are read from Cornerstone and saved to a file on your computer. This includes the names of any people listed as recipients or in Cc, as Cornerstone shows them. When you import, they are read from a file you choose and entered into your Cornerstone portal's email form. |
-| Two display preferences | Whether "Choose items before importing" is on and which recipe detail level you chose. They are kept in your browser's local storage for the Cornerstone site and never leave your computer. |
+| Learning assignment settings | When you export, the extension opens each Assignment Summary you chose in a hidden frame, expands its sections and reads them: title, ID, status, dates, counts, removal and re-assignment settings, training items, options, schedule, user criteria and modification history. This includes the names of the people who created or changed the assignment, group owners, and any users named in the user criteria, with the username and manager Cornerstone shows. It is saved to a file on your computer. It does not read or export the learners assigned the training, only the counts. |
+| Group settings and criteria | For each group in an assignment's user criteria, and for the group on a View Group page when you export it, the extension reads the group's page (in a hidden frame, or the page you are on): title, description, status, Group ID, parent, owner, creator, dates, member count and dynamic criteria with their values, opening each "View N selected" list to read it. It also lists the people manually added to or manually excluded from the group, with their name, user ID, user name, manager and status. This includes the names of the group's owner and creator and of any users named in its criteria. It is saved to a file on your computer. It does not read or export the members who belong through the group's criteria, only the count. |
+| Display preferences | Whether "Choose items before importing" is on, which recipe detail level you chose, and which formats (HTML, JSON) you last chose for an assignment or group export. They are kept in your browser's local storage for the Cornerstone site and never leave your computer. |
+| Video links | On the Video Admin page, the extension shows the links to the video file that the page already holds (MP4 and HLS), with the names the video was uploaded and stored under. It sends no requests and saves nothing. |
+| Your tool settings | Which tools you switched off. They are kept in Chrome's extension storage, which Chrome copies to your other computers if you use browser sync. They are never sent to the developer. |
 | An import summary | After an email import, the list of what was added or skipped is kept in your browser's session storage until the page reloads and shows it, then deleted. |
+| Assignments you ticked | On Manage Learning Assignments, the assignments you tick (their title, address and the details shown in the list) are kept in your browser's session storage so the ticks survive searching and paging. They are deleted when you close the tab or click Clear selection. |
 
 The extension can only see and change what your own Cornerstone account can already see and change.
 
@@ -39,7 +49,7 @@ The extension can only see and change what your own Cornerstone account can alre
 
 ## Files you create
 
-Exported settings files, email files and recipes are saved where you choose on your computer. You control who you share them with. Settings files can contain report filters and calculated field formulas; recipes name the trainings and organizational units used in filters; email files contain the full message text and the names of people in recipients or Cc. Check a file before you share it outside your organization.
+Exported settings files, email files, recipes, assignment details and group criteria are saved where you choose on your computer. You control who you share them with. Settings files can contain report filters and calculated field formulas; recipes name the trainings and organizational units used in filters; email files contain the full message text and the names of people in recipients or Cc; assignment details and group criteria name the groups, organizational units and users in each assignment's user criteria and each group's criteria. Check a file before you share it outside your organization.
 
 ## Changes to this policy
 

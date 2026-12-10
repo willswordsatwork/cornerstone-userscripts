@@ -8,6 +8,10 @@ dist/
 *settings summary*
 *session-emails*.json
 *cornerstone-emails*.json
+learning-assignment*.json
+learning-assignment*.html
+group *.json
+group *.html
 
 # Editor and OS files
 .vscode/

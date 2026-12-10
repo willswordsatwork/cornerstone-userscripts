@@ -2,37 +2,38 @@
   "manifest_version": 3,
   "name": "Copy Kit for Cornerstone",
   "short_name": "Copy Kit",
-  "version": "2.0.1",
-  "description": "Export, import and document Cornerstone Reporting 2.0 reports and custom emails. Copy them between portals, sessions and courses.",
+  "version": "2.1.0",
+  "description": "Export, import and document Cornerstone Reporting 2.0 reports, custom emails and learning assignments. Copy them between portals.",
   "minimum_chrome_version": "111",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "content_scripts": [
-    {
-      "matches": [
-        "https://*.csod.com/Analytics/ReportBuilder/*"
-      ],
-      "js": [
-        "csod-report-settings-export.user.js",
-        "csod-report-settings-import.user.js"
-      ],
-      "run_at": "document_idle",
-      "all_frames": true,
-      "world": "MAIN"
-    },
-    {
-      "matches": [
-        "https://*.csod.com/LMS/*",
-        "https://*.csod.com/Email/*"
-      ],
-      "js": [
-        "csod-custom-emails.user.js"
-      ],
-      "run_at": "document_idle",
-      "world": "MAIN"
+  "permissions": [
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://*.csod.com/Analytics/ReportBuilder/*",
+    "https://*.csod.com/LMS/*",
+    "https://*.csod.com/Email/*",
+    "https://*.csod.com/phnx/driver.aspx*",
+    "https://*.csod.com/ui/acl-admin-ui/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Copy Kit settings",
+    "default_popup": "settings.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
     }
-  ]
+  },
+  "options_ui": {
+    "page": "settings.html",
+    "open_in_tab": false
+  }
 }
