@@ -221,11 +221,12 @@ The export dialog asks what to include and how to save it:
 
 - **Group criteria** (on each time): read the criteria of each group in the user criteria (see [Group criteria](#group-criteria)). This needs **Groups Redesign** turned on in the portal; the old groups pages can't be read, so turn it off there.
 - **HTML document**: readable, one section per assignment with a contents list at the top, and it prints with each assignment on its own page.
+  - **One file per assignment, in a zip** (when you export several): saves one zip file instead. It holds the whole document as the preview shows it, each assignment as its own HTML file named `<id> <title>.html`, and the JSON file when that is ticked.
 - **JSON file**: every value, for comparing assignments or processing them elsewhere.
 
 The format choice is remembered. When the export finishes, a preview shows the HTML document. Nothing is saved until you click **Save** there; **Close without saving** discards it.
 
-Files are named `learning-assignment <id> <title> <date>` for one assignment and `learning-assignments <count> <date>` for several.
+Files are named `learning-assignment <id> <title> <date>` for one assignment and `learning-assignments <count> <date>` for several (`.html`, `.zip` or `.json`).
 
 For each assignment the export records:
 
@@ -240,7 +241,7 @@ For each assignment the export records:
 
 Learners are not exported, only the counts.
 
-The page has no API for this, and its sections load only when you expand them. So the script opens each Assignment Summary in a hidden frame, clicks each section's expand link, waits for it to load, pages through the training (Setup shows six at a time), and reads what Cornerstone shows. It only reads: it never clicks Copy, Edit or a toggle, and the page you are on stays as it was. An assignment takes a few seconds, longer with many training items. A **Cancel** button stops the export, and you can save the assignments read so far.
+The page has no API for this, and its sections load only when you expand them. So the script opens each Assignment Summary in a hidden frame, clicks each section's expand link, waits for it to load, pages through the training (Setup shows six at a time), and reads what Cornerstone shows. It only reads: it never clicks Copy, Edit or a toggle, and the page you are on stays as it was. An assignment takes a few seconds, longer with many training items. A **Cancel** button stops the export, and you can save the assignments read so far. When you export several from Manage Learning Assignments, a **Skip this assignment** button next to it stops reading the current assignment, including its group criteria, and goes on to the next one. A skipped assignment is listed in the files, marked as skipped, without its details.
 
 Labels and values are taken as Cornerstone shows them, so settings it adds later still appear. If a section doesn't open, the export keeps the rest and notes what is missing. Training descriptions are as long as the page shows them; Cornerstone shortens long ones.
 

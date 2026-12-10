@@ -3,7 +3,7 @@
 // @namespace    report-settings-toolkit
 // @homepageURL  https://github.com/willswordsatwork/cornerstone-userscripts
 // @supportURL   https://github.com/willswordsatwork/cornerstone-userscripts/issues
-// @version      1.2.2
+// @version      1.3.1
 // @description  Adds an "Export assignment details" button to Learning Assignment Tool pages. On an Assignment Summary it exports that assignment; on Manage Learning Assignments it exports every assignment you tick. Saves a JSON file, a readable HTML document, or both, describing each assignment's training, options, schedule, user criteria (with each group's own criteria), removal and re-assignment settings and modification history. On a group's page it adds "Export group criteria" for that group alone.
 // @match        https://*.csod.com/phnx/driver.aspx*
 // @match        https://*.csod.com/ui/acl-admin-ui/*
@@ -44,7 +44,7 @@
 
   const FORMAT = 'csod-learning-assignment-details';
   const FORMAT_VERSION = 1;
-  const SCRIPT_VERSION = '1.2.2';   // keep in step with @version; shown in exports to spot an old copy
+  const SCRIPT_VERSION = '1.3.1';   // keep in step with @version; shown in exports to spot an old copy
   const SEL_KEY = 'csod-la-selected';
 
   const ROUTE_LIST = 'learning/enrolltraining/enrolltrainingmanagement';
@@ -407,12 +407,16 @@
     f.setAttribute('aria-hidden', 'true');
     f.tabIndex = -1;
     f.style.cssText = 'position:fixed;left:-20000px;top:0;width:1280px;height:1000px;border:0;visibility:hidden';
-    const loaded = new Promise(res => f.addEventListener('load', res, { once: true }));
+    let loaded = false;
+    f.addEventListener('load', () => { loaded = true; }, { once: true });
     f.src = url;
     document.body.append(f);
     const ctx = { url, doc: () => f.contentDocument, frame: f, close: () => f.remove() };
     try {
-      await Promise.race([loaded, sleep(60000)]);
+      for (const end = Date.now() + 60000; !loaded && Date.now() < end;) {   // Cancel and Skip work while it loads
+        if (stop && stop.cancelled) throw cancelled();
+        await sleep(200);
+      }
       const ok = await waitFor(ctx, ready, 45000, stop);
       if (!ok) throw new Error('The ' + (what || 'assignment') + ' page did not open in the background.');
       await sleep(400);   // let the page attach its click handlers
@@ -824,43 +828,56 @@
         })());
       }
       try { it.group = await cache.get(key); } catch (e) {
-        if (e.cancelled) throw e;
+        if (e.cancelled) { cache.delete(key); throw e; }   // a later assignment with this group reads it again
         it.groupError = 'Could not read this group\'s criteria: ' + String(e.message || e).replace(/\.?$/, '.');
       }
     }
   }
 
   // opts.groups: false leaves out the criteria of groups in the user criteria.
+  // stop.cancelled ends the export; stop.skip (the Skip button) ends only the assignment being read.
   async function exportAssignments(targets, stop, progress, opts) {
     const withGroups = !opts || opts.groups !== false;
     const file = { format: FORMAT, version: FORMAT_VERSION, script: SCRIPT_VERSION, exportedAt: new Date().toISOString(), portal: location.hostname, groupCriteria: withGroups, assignments: [] };
     const groups = new Map();   // a group used by several assignments is read once
+    const halt = () => { file.stopped = { done: file.assignments.length, total: targets.length }; };
     let i = 0;
     for (const t of targets) {
-      if (stop.cancelled) { file.stopped = { done: file.assignments.length, total: targets.length }; break; }
+      if (stop.cancelled) { halt(); break; }
       i++;
+      stop.skip = false;
+      const one = { get cancelled() { return !!(stop.cancelled || stop.skip); } };   // this assignment only
       const label = 'Reading ' + i + ' of ' + targets.length + ': ' + (t.title || 'assignment');
       progress(label);
       let a;
       try {
-        const ctx = await openFrame(t.url, stop);
-        try { a = await readAssignment(ctx, stop, part => progress(label + ' · ' + part)); } finally { ctx.close(); }
+        const ctx = await openFrame(t.url, one);
+        try { a = await readAssignment(ctx, one, part => progress(label + ' · ' + part)); } finally { ctx.close(); }
       } catch (e) {
-        if (e.cancelled) { file.stopped = { done: file.assignments.length, total: targets.length }; break; }
-        try { a = await fetchHeader(t.url); } catch (e2) {
-          a = { title: t.title || '', url: t.url, sections: {}, facts: [], progress: [], trainingList: [], warnings: ['Could not read this assignment: ' + (e2.message || e.message)] };
+        if (e.cancelled && stop.cancelled) { halt(); break; }
+        if (e.cancelled) {
+          a = { title: t.title || '', id: (t.listed && t.listed.assignmentID) || '', url: t.url, sections: {}, facts: [], progress: [], trainingList: [], skipped: true,
+            warnings: ['Skipped: you clicked Skip while this assignment was being read, so its details are not in the export.'] };
+        } else {
+          try { a = await fetchHeader(t.url); } catch (e2) {
+            a = { title: t.title || '', url: t.url, sections: {}, facts: [], progress: [], trainingList: [], warnings: ['Could not read this assignment: ' + (e2.message || e.message)] };
+          }
         }
       }
       if (t.listed) a.listed = t.listed;
       file.assignments.push(a);
-      if (!withGroups) continue;
+      if (!withGroups || a.skipped) continue;
       try {
-        await addGroups(a, groups, stop, part => progress(label + ' · ' + part));
+        await addGroups(a, groups, one, part => progress(label + ' · ' + part));
       } catch (e) {
         if (!e.cancelled) throw e;
-        a.warnings.push('Export cancelled while reading group criteria.');
-        file.stopped = { done: file.assignments.length, total: targets.length };
-        break;
+        if (stop.cancelled) {
+          a.warnings.push('Export cancelled while reading group criteria.');
+          halt();
+          break;
+        }
+        a.groupsSkipped = true;
+        a.warnings.push('Group criteria skipped: you clicked Skip while the groups were being read, so groups not read by then are left out.');
       }
     }
     return file;
@@ -1017,7 +1034,9 @@
     let body = '<h1>' + esc(title) + '</h1><p class="small">Exported ' + esc(new Date(file.exportedAt).toLocaleString()) + ' from ' + esc(file.portal) + (file.script ? ' (script ' + esc(file.script) + ')' : '') + '.' +
       (file.stopped ? ' Export cancelled after ' + file.stopped.done + ' of ' + file.stopped.total + ' assignments.' : '') +
       (file.groupCriteria === false ? ' Group criteria were not included.' : '') + '</p>';
-    if (list.length > 1) body += '<ol class="toc">' + list.map((a, i) => '<li><a target="_self" href="#a' + i + '">' + esc(a.title || 'Untitled') + '</a>' + (a.id ? ' (' + esc(a.id) + ')' : '') + '</li>').join('') + '</ol>';
+    const skipped = list.filter(a => a.skipped).length;
+    if (skipped) body += '<p class="warn">' + skipped + ' of ' + list.length + ' assignment' + (list.length === 1 ? ' was' : 's were') + ' skipped while being read; ' + (skipped === 1 ? 'it is' : 'they are') + ' listed without details.</p>';
+    if (list.length > 1) body += '<ol class="toc">' + list.map((a, i) => '<li><a target="_self" href="#a' + i + '">' + esc(a.title || 'Untitled') + '</a>' + (a.id ? ' (' + esc(a.id) + ')' : '') + (a.skipped ? ' <i>skipped</i>' : '') + '</li>').join('') + '</ol>';
     body += list.map(assignmentHtml).join('\n');
     const docTitle = list.length === 1 ? (list[0].title || title) : title;
     return '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>' + esc(docTitle) + '</title><style>' + css + '</style></head><body>\n' + body + '\n</body></html>\n';
@@ -1098,9 +1117,62 @@
       const one = file.assignments.length === 1 ? file.assignments[0] : null;
       base = 'learning-assignment' + (one ? ' ' + (one.id || '') + ' ' + (one.title || '') : 's ' + file.assignments.length);
     }
-    const name = base.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 90) + ' ' + stamp;
+    const safe = s => s.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 90);
+    const name = safe(base) + ' ' + stamp;
+    const json = () => JSON.stringify(file, null, 2);
+    if (fmt.html && splits(file, fmt)) {
+      // One zip: the whole document as previewed, then each assignment on its own, and the JSON file if chosen.
+      const files = [{ name: name + '.html', text: renderHtml(file) }].concat(splitHtml(file, safe));
+      if (fmt.json) files.push({ name: name + '.json', text: json() });
+      download(name + '.zip', zipFiles(files), 'application/zip');
+      return;
+    }
     if (fmt.html) download(name + '.html', file.groups ? renderGroupHtml(file) : renderHtml(file), 'text/html');
-    if (fmt.json) setTimeout(() => download(name + '.json', JSON.stringify(file, null, 2), 'application/json'), fmt.html ? 400 : 0);
+    if (fmt.json) setTimeout(() => download(name + '.json', json(), 'application/json'), fmt.html ? 400 : 0);
+  }
+
+  // One HTML file per assignment goes in a zip; one assignment, or a group, stays a single file.
+  const splits = (file, fmt) => !!(fmt.split && !file.groups && file.assignments.length > 1);
+
+  // Each assignment as its own document, named "<ID> <title>.html" (numbered when two names match).
+  function splitHtml(file, safe) {
+    const used = new Set();
+    return file.assignments.map((a, i) => {
+      let n = safe([a.id, a.title].filter(Boolean).join(' ') || 'assignment ' + (i + 1)) || 'assignment ' + (i + 1);
+      for (let k = 2; used.has(n.toLowerCase()); k++) n = n.replace(/ \(\d+\)$/, '') + ' (' + k + ')';
+      used.add(n.toLowerCase());
+      return { name: n + '.html', text: renderHtml(Object.assign({}, file, { assignments: [a], stopped: null })) };
+    });
+  }
+
+  // A zip of text files, stored without compression (no library needed). Names are UTF-8.
+  const CRC = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+  function zipFiles(files) {
+    const enc = new TextEncoder();
+    const now = new Date();
+    const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+    const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    const parts = [], central = [];
+    let offset = 0;
+    for (const f of files) {
+      const name = enc.encode(f.name), data = enc.encode(f.text), crc = crc32(data);
+      const head = new DataView(new ArrayBuffer(30));
+      [[0, 0x04034b50, 4], [4, 20, 2], [6, 0x0800, 2], [8, 0, 2], [10, time, 2], [12, date, 2], [14, crc, 4], [18, data.length, 4], [22, data.length, 4], [26, name.length, 2], [28, 0, 2]]
+        .forEach(([at, v, n]) => n === 4 ? head.setUint32(at, v, true) : head.setUint16(at, v, true));
+      const cen = new DataView(new ArrayBuffer(46));
+      [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [8, 0x0800, 2], [10, 0, 2], [12, time, 2], [14, date, 2], [16, crc, 4], [20, data.length, 4], [24, data.length, 4],
+        [28, name.length, 2], [30, 0, 2], [32, 0, 2], [34, 0, 2], [36, 0, 2], [38, 0, 4], [42, offset, 4]]
+        .forEach(([at, v, n]) => n === 4 ? cen.setUint32(at, v, true) : cen.setUint16(at, v, true));
+      parts.push(head, name, data);
+      central.push(cen, name);
+      offset += 30 + name.length + data.length;
+    }
+    const size = central.reduce((s, p) => s + p.byteLength, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    [[0, 0x06054b50, 4], [4, 0, 2], [6, 0, 2], [8, files.length, 2], [10, files.length, 2], [12, size, 4], [16, offset, 4], [20, 0, 2]]
+      .forEach(([at, v, n]) => n === 4 ? end.setUint32(at, v, true) : end.setUint16(at, v, true));
+    return new Blob([...parts, ...central, end], { type: 'application/zip' });
   }
 
   // Shows the HTML document before anything is saved. The frame is sandboxed: no scripts run in it, and links open in a new tab.
@@ -1122,11 +1194,13 @@
       });
     });
     frame.srcdoc = html.replace('<head>', '<head><base target="_blank">');
-    const what = fmt.html && fmt.json ? 'HTML and JSON' : fmt.html ? 'HTML' : 'JSON';
+    const split = fmt.html && splits(file, fmt);
+    const what = split ? 'zip file' : fmt.html && fmt.json ? 'HTML and JSON' : fmt.html ? 'HTML' : 'JSON';
     const n = file.groups ? 0 : file.assignments.length;
     dialog('Preview', [
       el('p', { textContent: (n ? (n === 1 ? 'The assignment' : 'The ' + n + ' assignments') : 'The group') +
         ' as the HTML document shows ' + (n === 1 || !n ? 'it' : 'them') + '. Check it, then save.' +
+        (split ? ' One zip file holds this document, each assignment as its own HTML file' + (fmt.json ? ', and the JSON file.' : '.') : '') +
         (fmt.html ? '' : ' Only the JSON file will be saved, as you chose.') }),
       frame
     ], [
@@ -1138,10 +1212,14 @@
   const FMT_KEY = 'csod-la-format';
   // count: number of assignments, or 0 for the group on the page.
   function chooseFormat(count, onGo) {
-    let saved = { html: true, json: false };
+    let saved = { html: true, json: false, split: false };
     try { saved = Object.assign(saved, JSON.parse(localStorage.getItem(FMT_KEY) || '{}')); } catch (e) { /* default */ }
     const html = el('input', { type: 'checkbox', checked: saved.html });
     const json = el('input', { type: 'checkbox', checked: saved.json });
+    const split = el('input', { type: 'checkbox', checked: !!saved.split, disabled: !saved.html });
+    html.addEventListener('change', () => { split.disabled = !html.checked; });
+    const splitRow = count > 1 ? el('label', { style: 'padding-left:26px' }, split, el('span', {}, el('b', { textContent: 'One file per assignment, in a zip' }),
+      el('small', { textContent: 'Saves one zip file with each assignment as its own HTML file, plus the whole document and the JSON file if ticked. The preview still shows them together.' }))) : null;
     const groups = el('input', { type: 'checkbox', checked: true });   // on every time
     const intro = !count
       ? 'Export this group\'s details and dynamic criteria. To read criteria with several values, the script opens each "View selected" list and closes it again. It changes nothing.'
@@ -1156,33 +1234,43 @@
         el('small', { textContent: 'Needs "Groups Redesign" turned on in your portal. The old groups pages can\'t be read, so with them, turn this off.' }))) : null,
       count ? head('Save as') : null,
       el('label', {}, html, el('span', {}, el('b', { textContent: 'HTML document' }), el('small', { textContent: count ? 'Readable, and prints with one assignment per page.' : 'Readable and printable.' }))),
+      splitRow,
       el('label', {}, json, el('span', {}, el('b', { textContent: 'JSON file' }), el('small', { textContent: 'Every value, for comparing or processing.' }))),
       el('p', { className: 'small', style: 'color:#525252;margin:6px 0 0', textContent: 'You see a preview before anything is saved.' }),
-      count > 15 ? el('div', { className: 'csod-la-warn', textContent: 'Each assignment takes a few seconds. You can cancel while it runs.' }) : null
+      count > 15 ? el('div', { className: 'csod-la-warn', textContent: 'Each assignment takes a few seconds. While it runs, you can skip an assignment that takes too long, or cancel.' }) : null
     ].filter(Boolean), [
       { text: 'Cancel', secondary: true },
       { text: 'Export', onClick: close => {
-        const fmt = { html: html.checked, json: json.checked, groups: groups.checked };
+        // split is remembered even when this dialog doesn't show it (one assignment), and used only for several.
+        const fmt = { html: html.checked, json: json.checked, groups: groups.checked, split: splitRow ? split.checked : !!saved.split };
         if (!fmt.html && !fmt.json) return;
-        localStorage.setItem(FMT_KEY, JSON.stringify({ html: fmt.html, json: fmt.json }));
+        localStorage.setItem(FMT_KEY, JSON.stringify({ html: fmt.html, json: fmt.json, split: fmt.split }));
         close();
         onGo(fmt);
       } }
     ]);
   }
 
-  let busy = false, statusEl, cancelBtn, buttons = [], stopFlag = null;
+  let busy = false, statusEl, cancelBtn, skipBtn = null, buttons = [], stopFlag = null;
+  const SKIP_TEXT = 'Skip this assignment';
 
-  async function run(task) {
+  // canSkip: show Skip (only on the list page, when there is a next assignment to move on to).
+  async function run(task, canSkip) {
     if (busy) return;
     busy = true;
     buttons.forEach(b => { b.disabled = true; });
-    const stop = { cancelled: false };
+    const stop = { cancelled: false, skip: false };
     stopFlag = stop;
     cancelBtn.disabled = false;
     cancelBtn.textContent = 'Cancel';
     cancelBtn.style.display = '';
-    const progress = t => { statusEl.textContent = t; };
+    const skipping = canSkip && skipBtn && skipBtn.isConnected;
+    if (skipping) { skipBtn.disabled = false; skipBtn.textContent = SKIP_TEXT; skipBtn.style.display = ''; }
+    const progress = t => {
+      statusEl.textContent = t;
+      // The export clears stop.skip when it moves on to the next assignment.
+      if (skipping && !stop.skip && !stop.cancelled && skipBtn.disabled) { skipBtn.disabled = false; skipBtn.textContent = SKIP_TEXT; }
+    };
     try {
       await task(progress, stop);
       progress('');
@@ -1191,6 +1279,7 @@
       dialog('Something went wrong', [el('p', { textContent: e.message || String(e) })], [{ text: 'Close' }]);
     } finally {
       cancelBtn.style.display = 'none';
+      if (skipBtn) skipBtn.style.display = 'none';
       stopFlag = null;
       busy = false;
       buttons.forEach(b => { b.disabled = false; });
@@ -1203,6 +1292,14 @@
     stopFlag.cancelled = true;
     cancelBtn.disabled = true;
     cancelBtn.textContent = 'Stopping…';
+    if (skipBtn) skipBtn.disabled = true;
+  }
+
+  function skipOne() {
+    if (!stopFlag || stopFlag.cancelled || stopFlag.skip) return;
+    stopFlag.skip = true;
+    skipBtn.disabled = true;
+    skipBtn.textContent = 'Skipping…';
   }
 
   function doExport(targets) {
@@ -1215,7 +1312,7 @@
         { text: 'Discard', secondary: true },
         { text: 'Preview the ' + done, onClick: close => { close(); previewFiles(file, fmt); } }
       ]);
-    }));
+    }, targets.length > 1));
   }
 
   // ----- Manage Learning Assignments: tick boxes on each result
@@ -1270,6 +1367,9 @@
     cancelBtn = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Cancel' });
     cancelBtn.style.display = 'none';
     cancelBtn.addEventListener('click', cancelRun);
+    skipBtn = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: SKIP_TEXT, title: 'Stop reading this assignment and go on to the next one' });
+    skipBtn.style.display = 'none';
+    skipBtn.addEventListener('click', skipOne);
     buttons = [exp, all, none];
     exp.addEventListener('click', () => {
       if (busy) return;
@@ -1290,7 +1390,7 @@
       setSelection({});
       document.querySelectorAll('.csod-la-pick input').forEach(b => { b.checked = false; });
     });
-    const bar = el('div', { className: 'csod-la-bar' }, exp, all, none, countEl, statusEl, cancelBtn);
+    const bar = el('div', { className: 'csod-la-bar' }, exp, all, none, countEl, statusEl, skipBtn, cancelBtn);
     anchorTo.parentNode.insertBefore(bar, anchorTo);
     refreshCount();
     decorateRows();
