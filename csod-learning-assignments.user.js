@@ -571,12 +571,13 @@
   // Open each "View N selected" panel and read the values in it.
   async function readHiddenValues(ctx, g, stop, progress) {
     const todo = [];
-    g.sections.forEach((sec, si) => sec.criteria.forEach(c => { if (c.valuesHidden) todo.push({ c, sec: si + 1 }); }));
+    // Sections by their own title ("Section 2"): the page lists them newest first, so the position differs.
+    g.sections.forEach((s, si) => s.criteria.forEach(c => { if (c.valuesHidden) todo.push({ c, sec: s.title || 'Section ' + (si + 1) }); }));
     let k = 0;
     for (const { c, sec } of todo) {
       k++;
       if (stop && stop.cancelled) throw cancelled();
-      if (progress) progress('values of ' + (c.field || 'a criterion') + (g.sections.length > 1 ? ' in section ' + sec : '') + ' (' + k + ' of ' + todo.length + ')');
+      if (progress) progress('values of ' + (c.field || 'a criterion') + (g.sections.length > 1 ? ' in ' + sec : '') + ' (' + k + ' of ' + todo.length + ')');
       const box = () => byTestId(ctx.doc(), 'criteria-' + c.id);
       const btn = box() && Array.from(box().querySelectorAll('button')).find(b => VIEW_SELECTED.test(clean(b.textContent)));
       if (!btn) { g.warnings.push((c.field || 'A criterion') + ': could not open its list of ' + c.valueCount + ' values.'); continue; }
@@ -602,18 +603,37 @@
         s.dispatchEvent(new win.Event('scroll'));
         return s.scrollTop > before;
       };
+      // A list of more than ten shows ten to a page, with "1 of 2" and a Next button under it.
+      const pagerOf = () => {
+        const rows = rowsNow();
+        const panel = rows.length && (rows[0].closest('[data-testid="flare$flyout__main"]') || rows[0].closest('[role="dialog"]'));
+        return panel ? panel.querySelector('[data-testid="rcl$pagination__display"]') : null;
+      };
+      const pageText = () => { const p = pagerOf(), cur = p && p.querySelector('[aria-current]'); return cur ? clean(cur.textContent) : ''; };
+      const rowKeys = () => rowsNow().map(r => r.getAttribute('data-testid')).join('|');
+      const nextPage = async () => {
+        const p = pagerOf(), pt = pageText(), pm = pt.match(/^(\d+) of (\d+)$/);
+        if (!p || !pm || +pm[1] >= +pm[2]) return false;
+        const next = p.querySelector('button[aria-label="Next"]');
+        if (!next || next.disabled || next.getAttribute('aria-disabled') === 'true') return false;
+        if (progress) progress('values of ' + (c.field || 'a criterion') + ' (page ' + (+pm[1] + 1) + ' of ' + pm[2] + ')');
+        const before = rowKeys();
+        next.click();
+        return !!(await waitFor(ctx, () => pageText() !== pt && rowsNow().length && rowKeys() !== before, 15000, stop));
+      };
       // The names arrive after a lookup. Collect rows (by their marker, in order) until all
-      // N are named, or the list has stopped changing and scrolling brings nothing new.
+      // N are named, or the list has stopped changing and neither scrolling nor the next page brings anything new.
       const seen = new Map();
+      let page = 1;   // rows are kept per page: a page may reuse the markers of the one before
       let prev = null, since = Date.now(), quiet = 1500;   // after the first lookup, rows drawn by scrolling come quickly
-      const start = Date.now();
+      let start = Date.now();
       const panelOpen = () => { const b = box(); return !!b && Array.from(b.querySelectorAll('[data-testid="flare$flyout__main"]')).some(f => f.getAttribute('aria-hidden') !== 'true' && clean(f.textContent)); };
       let opened = false;
       while (Date.now() - start < 20000) {
         if (stop && stop.cancelled) throw cancelled();
         opened = opened || panelOpen();
         for (const r of rowsNow()) {
-          const key = r.getAttribute('data-testid'), v = rowValue(r);
+          const key = page + ':' + r.getAttribute('data-testid'), v = rowValue(r);
           if (v.text || !seen.has(key)) seen.set(key, v);
         }
         const vals = Array.from(seen.values(), v => v.text);
@@ -622,19 +642,24 @@
         const sig = vals.join('|');
         if (sig !== prev) { prev = sig; since = Date.now(); }
         else if (named && Date.now() - since > quiet) {
-          if (!scrollMore()) break;
+          if (!scrollMore()) {
+            if (!(await nextPage())) break;
+            page++;
+            start = Date.now();   // each page gets its own time
+            quiet = 1500;         // its names come from a new lookup
+          }
           since = Date.now();
-          quiet = 600;
+          quiet = Math.min(quiet, page > 1 ? 1500 : 600);
         } else if (!vals.length && Date.now() - start > 8000) break;   // the list never appeared
         await sleep(250);
       }
       if (seen.size) {
-        c.values = Array.from(seen, ([key, v]) => v.text || key.replace(/^\w+Container-/, ''));
+        c.values = Array.from(seen, ([key, v]) => v.text || key.replace(/^\d+:\w+Container-/, ''));
         const details = Array.from(seen.values(), v => v.detail).filter(Boolean);
         if (details.length) c.valueDetails = details;   // organizational units and users: ID, parent, owner, status
       }
       if (c.values.length < c.valueCount) {
-        const where = (c.field || 'A criterion') + (g.sections.length > 1 ? ' (section ' + sec + ')' : '');
+        const where = (c.field || 'A criterion') + (g.sections.length > 1 ? ' (' + sec + ')' : '');
         g.warnings.push(where + (!seen.size && !opened ? ': its "View ' + c.valueCount + ' selected" list did not open.'
           : !seen.size ? ': its list opened, but its ' + c.valueCount + ' values were not in a form the script recognizes.'
           : ': read ' + c.values.length + ' of ' + c.valueCount + ' values.'));
