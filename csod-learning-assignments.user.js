@@ -3,7 +3,7 @@
 // @namespace    report-settings-toolkit
 // @homepageURL  https://github.com/willswordsatwork/cornerstone-userscripts
 // @supportURL   https://github.com/willswordsatwork/cornerstone-userscripts/issues
-// @version      1.1.2
+// @version      1.2.1
 // @description  Adds an "Export assignment details" button to Learning Assignment Tool pages. On an Assignment Summary it exports that assignment; on Manage Learning Assignments it exports every assignment you tick. Saves a JSON file, a readable HTML document, or both, describing each assignment's training, options, schedule, user criteria (with each group's own criteria), removal and re-assignment settings and modification history. On a group's page it adds "Export group criteria" for that group alone.
 // @match        https://*.csod.com/phnx/driver.aspx*
 // @match        https://*.csod.com/ui/acl-admin-ui/*
@@ -44,7 +44,7 @@
 
   const FORMAT = 'csod-learning-assignment-details';
   const FORMAT_VERSION = 1;
-  const SCRIPT_VERSION = '1.1.2';   // keep in step with @version; shown in exports to spot an old copy
+  const SCRIPT_VERSION = '1.2.1';   // keep in step with @version; shown in exports to spot an old copy
   const SEL_KEY = 'csod-la-selected';
 
   const ROUTE_LIST = 'learning/enrolltraining/enrolltrainingmanagement';
@@ -92,8 +92,9 @@
 
   // ---------------------------------------------------------------- reading
 
+  // .c-popover-pop: the inline-edit form (a "Title" label and a text box) some portals put next to the title and description.
   const SKIP = '.csod-la-bar,.csod-la-ov,script,style,noscript,select,option,.text-white,.cso-paging,.cso-txtr,.scrollup,a.cso-action,.dotdotdotDottedCon,' +
-    '[data-tag$="-collapse"],[data-tag$="-expand"],.cso-dropdown-cont,.csod-dropdown-cont,.cso-dislocate';
+    '[data-tag$="-collapse"],[data-tag$="-expand"],.cso-dropdown-cont,.csod-dropdown-cont,.cso-dislocate,.c-popover-pop';
 
   const TITLE_SEL = 'a.clsHyperlink.cso-text-large, span.cso-text-large.cso-text-bold';
 
@@ -239,11 +240,26 @@
     return { text: clean(txt.textContent), to: +m[2], of: +m[3], next };
   }
 
+  // The text a reader sees in el: no scripts, no hidden edit forms.
+  const textOf = el => tokens(el.ownerDocument, null, null, el).map(t => t.text).join(' ');
+
+  // The assignment's title. Most portals tag it "et-summary-header". Where the viewer can edit the
+  // assignment, some portals draw it as an untagged h1 that opens an inline-edit box: then it is
+  // the last h1 with text before the Assignment ID.
+  function summaryTitleEl(doc) {
+    const t = tag(doc, 'et-summary-header');
+    if (t) return t;
+    const id = tag(doc, 'et-summary-assignmentid');
+    if (!id) return null;
+    const hs = Array.from(doc.querySelectorAll('h1')).filter(h => after(id, h) && textOf(h));
+    return hs[hs.length - 1] || null;
+  }
+
   function readHeader(doc) {
-    const h1 = tag(doc, 'et-summary-header');
+    const h1 = summaryTitleEl(doc);
     const idEl = tag(doc, 'et-summary-assignmentid');
     const a = {
-      title: h1 ? clean(h1.textContent) : '',
+      title: h1 ? textOf(h1) : '',
       id: '', status: '', description: '', createdDate: '', createdBy: '',
       facts: [], progress: [], trainingList: [], settings: null
     };
@@ -386,7 +402,7 @@
   // Open a page in a hidden frame so the page you are on is left alone.
   // ready(doc) says when the page has drawn; by default, an Assignment Summary.
   async function openFrame(url, stop, ready, what) {
-    ready = ready || (d => tag(d, 'et-summary-header') && d.readyState === 'complete');
+    ready = ready || (d => summaryTitleEl(d) && d.readyState === 'complete');
     const f = document.createElement('iframe');
     f.setAttribute('aria-hidden', 'true');
     f.tabIndex = -1;
@@ -412,7 +428,7 @@
     const res = await fetch(url, { credentials: 'same-origin' });
     if (!res.ok) throw new Error('Cornerstone answered ' + res.status + '.');
     const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
-    if (!tag(doc, 'et-summary-header')) throw new Error('Cornerstone sent back a different page (signed out?).');
+    if (!summaryTitleEl(doc)) throw new Error('Cornerstone sent back a different page (signed out?).');
     const a = readHeader(doc);
     a.url = url;
     a.sections = {};
@@ -814,8 +830,10 @@
     }
   }
 
-  async function exportAssignments(targets, stop, progress) {
-    const file = { format: FORMAT, version: FORMAT_VERSION, script: SCRIPT_VERSION, exportedAt: new Date().toISOString(), portal: location.hostname, assignments: [] };
+  // opts.groups: false leaves out the criteria of groups in the user criteria.
+  async function exportAssignments(targets, stop, progress, opts) {
+    const withGroups = !opts || opts.groups !== false;
+    const file = { format: FORMAT, version: FORMAT_VERSION, script: SCRIPT_VERSION, exportedAt: new Date().toISOString(), portal: location.hostname, groupCriteria: withGroups, assignments: [] };
     const groups = new Map();   // a group used by several assignments is read once
     let i = 0;
     for (const t of targets) {
@@ -835,6 +853,7 @@
       }
       if (t.listed) a.listed = t.listed;
       file.assignments.push(a);
+      if (!withGroups) continue;
       try {
         await addGroups(a, groups, stop, part => progress(label + ' · ' + part));
       } catch (e) {
@@ -996,8 +1015,9 @@
     const title = list.length === 1 ? 'Learning assignment details' : 'Learning assignment details (' + list.length + ' assignments)';
     const css = DOC_CSS;
     let body = '<h1>' + esc(title) + '</h1><p class="small">Exported ' + esc(new Date(file.exportedAt).toLocaleString()) + ' from ' + esc(file.portal) + (file.script ? ' (script ' + esc(file.script) + ')' : '') + '.' +
-      (file.stopped ? ' Export cancelled after ' + file.stopped.done + ' of ' + file.stopped.total + ' assignments.' : '') + '</p>';
-    if (list.length > 1) body += '<ol class="toc">' + list.map((a, i) => '<li><a href="#a' + i + '">' + esc(a.title || 'Untitled') + '</a>' + (a.id ? ' (' + esc(a.id) + ')' : '') + '</li>').join('') + '</ol>';
+      (file.stopped ? ' Export cancelled after ' + file.stopped.done + ' of ' + file.stopped.total + ' assignments.' : '') +
+      (file.groupCriteria === false ? ' Group criteria were not included.' : '') + '</p>';
+    if (list.length > 1) body += '<ol class="toc">' + list.map((a, i) => '<li><a target="_self" href="#a' + i + '">' + esc(a.title || 'Untitled') + '</a>' + (a.id ? ' (' + esc(a.id) + ')' : '') + '</li>').join('') + '</ol>';
     body += list.map(assignmentHtml).join('\n');
     const docTitle = list.length === 1 ? (list[0].title || title) : title;
     return '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>' + esc(docTitle) + '</title><style>' + css + '</style></head><body>\n' + body + '\n</body></html>\n';
@@ -1018,7 +1038,9 @@
   .csod-la-btn.sec{background:#fff;color:#1048ca;border:1px solid #1048ca}
   .csod-la-btn:disabled{opacity:.5;cursor:default}
   .csod-la-status{color:#525252}
-  .csod-la-pick{display:inline-flex;align-items:center;margin-right:8px;vertical-align:middle;cursor:pointer}
+  .csod-la-row{display:flex !important;align-items:center;gap:10px}
+  .csod-la-row > a{min-width:0;flex:0 1 auto}
+  .csod-la-pick{display:inline-flex;align-items:center;flex:none;margin:0;vertical-align:middle;cursor:pointer}
   .csod-la-pick input{width:18px;height:18px;margin:0;cursor:pointer}
   .csod-la-ov{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:100000;display:flex;align-items:center;justify-content:center;font:14px/1.45 Arial,sans-serif}
   .csod-la-dlg{background:#fff;border-radius:6px;max-width:620px;width:92vw;max-height:86vh;display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,.3)}
@@ -1027,7 +1049,11 @@
   .csod-la-body label{display:flex;gap:8px;align-items:flex-start;padding:4px 0}
   .csod-la-body small{color:#6f6f6f;display:block}
   .csod-la-foot{display:flex;gap:8px;justify-content:flex-end;padding:12px 20px;border-top:1px solid #e0e0e0}
-  .csod-la-warn{background:#fff8e1;border-left:3px solid #f1c21b;padding:6px 10px;margin:6px 0}`;
+  .csod-la-warn{background:#fff8e1;border-left:3px solid #f1c21b;padding:6px 10px;margin:6px 0}
+  .csod-la-dlg.wide{max-width:1100px;height:90vh;max-height:90vh}
+  .csod-la-dlg.wide .csod-la-body{flex:1;display:flex;flex-direction:column;gap:8px;overflow:hidden}
+  .csod-la-dlg.wide p{margin:0}
+  .csod-la-frame{flex:1;width:100%;min-height:240px;border:1px solid #8d8d8d;background:#fff}`;
 
   function el(t, props, ...kids) {
     const e = document.createElement(t);
@@ -1036,11 +1062,15 @@
     return e;
   }
 
-  function dialog(title, nodes, buttons) {
+  function dialog(title, nodes, buttons, wide) {
     const foot = el('div', { className: 'csod-la-foot' });
-    const box = el('div', { className: 'csod-la-dlg', role: 'dialog' }, el('h2', { textContent: title }), el('div', { className: 'csod-la-body' }, ...nodes), foot);
+    const box = el('div', { className: 'csod-la-dlg' + (wide ? ' wide' : ''), role: 'dialog' }, el('h2', { textContent: title }), el('div', { className: 'csod-la-body' }, ...nodes), foot);
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', title);
     const ov = el('div', { className: 'csod-la-ov' }, box);
-    const close = () => ov.remove();
+    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    const close = () => { ov.remove(); document.removeEventListener('keydown', onKey, true); };
+    document.addEventListener('keydown', onKey, true);
     for (const b of buttons) {
       const btn = el('button', { type: 'button', className: 'csod-la-btn' + (b.secondary ? ' sec' : ''), textContent: b.text });
       btn.addEventListener('click', () => b.onClick ? b.onClick(close) : close());
@@ -1073,6 +1103,25 @@
     if (fmt.json) setTimeout(() => download(name + '.json', JSON.stringify(file, null, 2), 'application/json'), fmt.html ? 400 : 0);
   }
 
+  // Shows the HTML document before anything is saved. The frame is sandboxed: no scripts, and links open in a new tab.
+  function previewFiles(file, fmt) {
+    const html = file.groups ? renderGroupHtml(file) : renderHtml(file);
+    const frame = el('iframe', { className: 'csod-la-frame', title: 'Preview of the HTML document' });
+    frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
+    frame.srcdoc = html.replace('<head>', '<head><base target="_blank">');
+    const what = fmt.html && fmt.json ? 'HTML and JSON' : fmt.html ? 'HTML' : 'JSON';
+    const n = file.groups ? 0 : file.assignments.length;
+    dialog('Preview', [
+      el('p', { textContent: (n ? (n === 1 ? 'The assignment' : 'The ' + n + ' assignments') : 'The group') +
+        ' as the HTML document shows ' + (n === 1 || !n ? 'it' : 'them') + '. Check it, then save.' +
+        (fmt.html ? '' : ' Only the JSON file will be saved, as you chose.') }),
+      frame
+    ], [
+      { text: 'Close without saving', secondary: true },
+      { text: 'Save ' + what, onClick: close => { close(); saveFiles(file, fmt); } }
+    ], true);
+  }
+
   const FMT_KEY = 'csod-la-format';
   // count: number of assignments, or 0 for the group on the page.
   function chooseFormat(count, onGo) {
@@ -1080,21 +1129,29 @@
     try { saved = Object.assign(saved, JSON.parse(localStorage.getItem(FMT_KEY) || '{}')); } catch (e) { /* default */ }
     const html = el('input', { type: 'checkbox', checked: saved.html });
     const json = el('input', { type: 'checkbox', checked: saved.json });
+    const groups = el('input', { type: 'checkbox', checked: true });   // on every time
     const intro = !count
       ? 'Export this group\'s details and dynamic criteria. To read criteria with several values, the script opens each "View selected" list and closes it again. It changes nothing.'
       : (count === 1 ? 'Export this assignment. The script opens it' : 'Export ' + count + ' assignments. The script opens each one') +
-        ' in the background and expands Setup, Options, Schedule, Users and Modification History to read them. For each group in the user criteria, it also opens the group and reads its criteria. It changes nothing.';
+        ' in the background and expands Setup, Options, Schedule, Users and Modification History to read them. It changes nothing.';
+    const head = t => el('p', { style: 'margin:10px 0 0;font-weight:600', textContent: t });
     dialog(count ? 'Export assignment details' : 'Export group criteria', [
       el('p', { textContent: intro }),
+      count ? head('Include') : null,
+      count ? el('label', {}, groups, el('span', {}, el('b', { textContent: 'Group criteria' }),
+        el('small', { textContent: 'For each group in the user criteria, also open the group and read its details, dynamic criteria and manually added or excluded members.' }),
+        el('small', { textContent: 'Needs "Groups Redesign" turned on in your portal. The old groups pages can\'t be read, so with them, turn this off.' }))) : null,
+      count ? head('Save as') : null,
       el('label', {}, html, el('span', {}, el('b', { textContent: 'HTML document' }), el('small', { textContent: count ? 'Readable, and prints with one assignment per page.' : 'Readable and printable.' }))),
       el('label', {}, json, el('span', {}, el('b', { textContent: 'JSON file' }), el('small', { textContent: 'Every value, for comparing or processing.' }))),
+      el('p', { className: 'small', style: 'color:#525252;margin:6px 0 0', textContent: 'You see a preview before anything is saved.' }),
       count > 15 ? el('div', { className: 'csod-la-warn', textContent: 'Each assignment takes a few seconds. You can cancel while it runs.' }) : null
     ].filter(Boolean), [
       { text: 'Cancel', secondary: true },
       { text: 'Export', onClick: close => {
-        const fmt = { html: html.checked, json: json.checked };
+        const fmt = { html: html.checked, json: json.checked, groups: groups.checked };
         if (!fmt.html && !fmt.json) return;
-        localStorage.setItem(FMT_KEY, JSON.stringify(fmt));
+        localStorage.setItem(FMT_KEY, JSON.stringify({ html: fmt.html, json: fmt.json }));
         close();
         onGo(fmt);
       } }
@@ -1137,13 +1194,13 @@
 
   function doExport(targets) {
     chooseFormat(targets.length, fmt => run(async (progress, stop) => {
-      const file = await exportAssignments(targets, stop, progress);
-      if (!file.stopped) { saveFiles(file, fmt); return; }
+      const file = await exportAssignments(targets, stop, progress, { groups: fmt.groups });
+      if (!file.stopped) { previewFiles(file, fmt); return; }
       const { done, total } = file.stopped;
       if (!done) { dialog('Export cancelled', [el('p', { textContent: 'No assignments were read, so there is nothing to save.' })], [{ text: 'Close' }]); return; }
-      dialog('Export cancelled', [el('p', { textContent: 'Stopped after reading ' + done + ' of ' + total + ' assignments. Save the ' + done + ' read so far?' })], [
+      dialog('Export cancelled', [el('p', { textContent: 'Stopped after reading ' + done + ' of ' + total + ' assignments. Preview and save the ' + done + ' read so far?' })], [
         { text: 'Discard', secondary: true },
-        { text: 'Save ' + done, onClick: close => { close(); saveFiles(file, fmt); } }
+        { text: 'Preview the ' + done, onClick: close => { close(); previewFiles(file, fmt); } }
       ]);
     }));
   }
@@ -1183,6 +1240,7 @@
         if (box.checked) s[a.href] = rowInfo(a); else delete s[a.href];
         setSelection(s);
       });
+      a.parentElement.classList.add('csod-la-row');   // the title is a block, so lay the box and it out in a row
       a.parentElement.insertBefore(el('label', { className: 'csod-la-pick' }, box), a);
     }
   }
@@ -1228,7 +1286,7 @@
   // ----- Assignment Summary: export this one
 
   function initSummary() {
-    const h1 = tag(document, 'et-summary-header');
+    const h1 = summaryTitleEl(document);
     if (!h1 || document.querySelector('.csod-la-bar')) return;
     const exp = el('button', { type: 'button', className: 'csod-la-btn', textContent: 'Export assignment details' });
     statusEl = el('span', { className: 'csod-la-status' });
@@ -1238,10 +1296,11 @@
     buttons = [exp];
     exp.addEventListener('click', () => {
       if (busy) return;
-      doExport([{ url: location.href, title: clean(h1.textContent) }]);
+      doExport([{ url: location.href, title: textOf(h1) }]);
     });
     const bar = el('div', { className: 'csod-la-bar' }, exp, statusEl, cancelBtn);
-    const holder = h1.closest('.cr-flexcol-xs-12, .cr-flexcol-xs-fill') || h1.parentElement;
+    // An editable title sits in a popover box inside a flex row: put the bar under that box, not beside the row's column.
+    const holder = h1.closest('.c-popover-container') || h1.closest('.cr-flexcol-xs-12, .cr-flexcol-xs-fill') || h1.parentElement;
     holder.parentNode.insertBefore(bar, holder.nextSibling);
   }
 
@@ -1266,7 +1325,7 @@
         progress('Reading the group…');
         const ctx = { url: location.href, doc: () => document, close() {} };
         const g = await readGroupIn(ctx, stop, part => progress('Reading ' + part + '…'));
-        saveFiles({ format: GROUP_FORMAT, version: FORMAT_VERSION, script: SCRIPT_VERSION, exportedAt: new Date().toISOString(), portal: location.hostname, groups: [g] }, fmt);
+        previewFiles({ format: GROUP_FORMAT, version: FORMAT_VERSION, script: SCRIPT_VERSION, exportedAt: new Date().toISOString(), portal: location.hostname, groups: [g] }, fmt);
       }));
     });
     const bar = el('div', { className: 'csod-la-bar' }, exp, statusEl, cancelBtn);

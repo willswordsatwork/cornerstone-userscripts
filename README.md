@@ -215,12 +215,15 @@ The script adds an **Export assignment details** button to two pages of the Lear
 | Page | What the button exports |
 |---|---|
 | **Assignment Summary** (View Summary on an assignment) | That assignment. The button is under its title. |
-| **Manage Learning Assignments** | Every assignment you tick. A box appears before each title, with **Select all on this page** and **Clear selection** next to the button. Ticks are kept while you search, filter and change page in the same tab. |
+| **Manage Learning Assignments** | Every assignment you tick. A box appears to the left of each title, with **Select all on this page** and **Clear selection** next to the button. Ticks are kept while you search, filter and change page in the same tab. |
 
-You choose the format each time; the choice is remembered:
+The export dialog asks what to include and how to save it:
 
+- **Group criteria** (on each time): read the criteria of each group in the user criteria (see [Group criteria](#group-criteria)). This needs **Groups Redesign** turned on in the portal; the old groups pages can't be read, so turn it off there.
 - **HTML document**: readable, one section per assignment with a contents list at the top, and it prints with each assignment on its own page.
 - **JSON file**: every value, for comparing assignments or processing them elsewhere.
+
+The format choice is remembered. When the export finishes, a preview shows the HTML document. Nothing is saved until you click **Save** there; **Close without saving** discards it.
 
 Files are named `learning-assignment <id> <title> <date>` for one assignment and `learning-assignments <count> <date>` for several.
 
@@ -232,7 +235,7 @@ For each assignment the export records:
 - **Options:** assignment type, workflow, enforce prerequisites, and the email settings.
 - **Schedule:** processing start date, frequency and end date, training start and due dates, and recurrence.
 - **Users:** each user criterion (group, organizational unit or user) with its ID, type, parent, owner, status, description and whether subordinates are included, plus assign new occurrence and maintain progress.
-- **Group criteria:** for each group in the user criteria, the group's own details and dynamic criteria (see [Group criteria](#group-criteria)).
+- **Group criteria** (unless you turn it off): for each group in the user criteria, the group's own details and dynamic criteria (see [Group criteria](#group-criteria)).
 - **Modification history:** every entry.
 
 Learners are not exported, only the counts.
@@ -243,14 +246,14 @@ Labels and values are taken as Cornerstone shows them, so settings it adds later
 
 ### Group criteria
 
-Groups are kept in a separate part of Cornerstone, the **Manage Groups** and **View Group** pages (addresses starting `/ui/acl-admin-ui/app`). For each group in an assignment's user criteria, the export finds the group by its Group ID and reads its page the same way, in a hidden frame:
+Groups are kept in a separate part of Cornerstone, the **Manage Groups** and **View Group** pages (addresses starting `/ui/acl-admin-ui/app`). These are the pages of **Groups Redesign**; a portal still on the old groups interface has no such pages, and the export notes under each group that it couldn't be read. For each group in an assignment's user criteria, the export finds the group by its Group ID and reads its page the same way, in a hidden frame:
 
 - **Details:** title, description, status, freeze group processing, Group ID, parent, owner, creator, created date, member count and when it was last processed, and exclude absent members.
 - **Dynamic criteria:** each section, and in it each criterion's field, operator and values, joined by AND. A user who matches every criterion in any one section is a member. When a criterion has several values, the page shows only **View N selected**; the script opens that list, reads every value and closes it.
 
 To find a group, the script uses the group app's own search, `core-group-ui-bff/v1/groups` on Cornerstone's API host (for example `us.api.csod.com`), with the sign-in token the group app gets from its page. It reads that token from a hidden Manage Groups page, uses it only for these searches, and never saves it. A group used by several assignments is read once per export. If a group can't be found or read, the export keeps the rest and says so under that group.
 
-On a group's own page (**View Group**), an **Export group criteria** button under the page title exports that group alone, with the same details and criteria. It reads the page you are on, so you see each **View N selected** list open and close. Files are named `group <Group ID> <date>`.
+On a group's own page (**View Group**), an **Export group criteria** button under the page title exports that group alone, with the same details and criteria, and shows the same preview before saving. It reads the page you are on, so you see each **View N selected** list open and close. Files are named `group <Group ID> <date>`.
 
 - **Manually added and manually excluded members:** each person's name, user ID, user name, manager and status, read from every page of the list. A group built by hand (a cohort, say) is defined by these people, so they are part of the export.
 
