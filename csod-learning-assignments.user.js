@@ -3,7 +3,7 @@
 // @namespace    report-settings-toolkit
 // @homepageURL  https://github.com/willswordsatwork/cornerstone-userscripts
 // @supportURL   https://github.com/willswordsatwork/cornerstone-userscripts/issues
-// @version      1.2.1
+// @version      1.2.2
 // @description  Adds an "Export assignment details" button to Learning Assignment Tool pages. On an Assignment Summary it exports that assignment; on Manage Learning Assignments it exports every assignment you tick. Saves a JSON file, a readable HTML document, or both, describing each assignment's training, options, schedule, user criteria (with each group's own criteria), removal and re-assignment settings and modification history. On a group's page it adds "Export group criteria" for that group alone.
 // @match        https://*.csod.com/phnx/driver.aspx*
 // @match        https://*.csod.com/ui/acl-admin-ui/*
@@ -44,7 +44,7 @@
 
   const FORMAT = 'csod-learning-assignment-details';
   const FORMAT_VERSION = 1;
-  const SCRIPT_VERSION = '1.2.1';   // keep in step with @version; shown in exports to spot an old copy
+  const SCRIPT_VERSION = '1.2.2';   // keep in step with @version; shown in exports to spot an old copy
   const SEL_KEY = 'csod-la-selected';
 
   const ROUTE_LIST = 'learning/enrolltraining/enrolltrainingmanagement';
@@ -1103,11 +1103,24 @@
     if (fmt.json) setTimeout(() => download(name + '.json', JSON.stringify(file, null, 2), 'application/json'), fmt.html ? 400 : 0);
   }
 
-  // Shows the HTML document before anything is saved. The frame is sandboxed: no scripts, and links open in a new tab.
+  // Shows the HTML document before anything is saved. The frame is sandboxed: no scripts run in it, and links open in a new tab.
+  // A srcdoc page resolves "#a1" against this page's address, so the contents links would load Cornerstone in the frame:
+  // this page scrolls the frame to the section instead (allow-same-origin lets it reach the frame; the frame still runs nothing).
   function previewFiles(file, fmt) {
     const html = file.groups ? renderGroupHtml(file) : renderHtml(file);
     const frame = el('iframe', { className: 'csod-la-frame', title: 'Preview of the HTML document' });
-    frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
+    frame.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+    frame.addEventListener('load', () => {
+      const d = frame.contentDocument;
+      if (!d) return;
+      d.addEventListener('click', e => {
+        const a = e.target.closest && e.target.closest('a[href^="#"]');
+        if (!a) return;
+        e.preventDefault();
+        const to = d.getElementById(a.getAttribute('href').slice(1));
+        if (to) to.scrollIntoView({ block: 'start' });
+      });
+    });
     frame.srcdoc = html.replace('<head>', '<head><base target="_blank">');
     const what = fmt.html && fmt.json ? 'HTML and JSON' : fmt.html ? 'HTML' : 'JSON';
     const n = file.groups ? 0 : file.assignments.length;
