@@ -1,38 +1,40 @@
-# Privacy policy: Copy Kit for Cornerstone
+## Privacy policy: Copy Kit for Cornerstone
 
-Effective date: 9 December 2026
+Effective date: 11 December 2026
 
-Copy Kit ("the extension") is a browser extension that exports, imports and documents Cornerstone administration settings: the settings of Reporting 2.0 reports, custom emails, and learning assignments. It also shows the direct link of an uploaded video. This policy explains what data it handles and what it does with it.
+Copy Kit ("the extension") is a browser extension that exports, imports and documents Cornerstone administration settings: the settings of Reporting 2.0 reports, custom emails, learning assignments and groups. It can also compare two exports, show which assignments use a group, and show the direct link of an uploaded video. This policy explains what data it handles and what it does with it.
 
-## Summary
+### Summary
 
 The extension does not collect, store or send your data to its developer or to anyone else. It works only inside your browser and with the Cornerstone portal you are signed in to.
 
-## Where it runs
+### Where it runs
 
 The extension runs only on Cornerstone portals, on pages whose addresses match:
 
-- `https://*.csod.com/Analytics/ReportBuilder/*` (Reporting 2.0), for the report features.
-- `https://*.csod.com/LMS/*` and `https://*.csod.com/Email/*`, for the email features. On these pages it does nothing unless the page shows Cornerstone's custom email editor.
-- `https://*.csod.com/phnx/driver.aspx*`, for the learning assignment export. On these pages it does nothing unless the page is Manage Learning Assignments or an Assignment Summary.
-- `https://*.csod.com/ui/acl-admin-ui/*` (Cornerstone's group pages), for the group criteria export. On these pages it does nothing unless the page is View Group.
-- `https://*.csod.com/LMS/Video/Admin/VideoAdminAdd.aspx` (Video Admin), for the video link.
+- https://\*.csod.com/Analytics/ReportBuilder/\* (Reporting 2.0), for the report features.
+- https://\*.csod.com/LMS/\* and https://\*.csod.com/Email/\*, for the email features. On these pages it does nothing unless the page shows Cornerstone's custom email editor.
+- https://\*.csod.com/phnx/driver.aspx\*, for the learning assignment features. On these pages it does nothing unless the page is Manage Learning Assignments or an Assignment Summary.
+- https://\*.csod.com/ui/acl-admin-ui/\* (Cornerstone's group pages), for the group features. On these pages it does nothing unless the page is Manage Groups or View Group.
+- https://\*.csod.com/LMS/Video/Admin/VideoAdminAdd.aspx (Video Admin), for the video link.
 
 You can switch each tool off in the extension's settings; a tool that is off does not run at all.
 
 It does nothing on any other website.
 
-## Data it handles, and how
+### Data it handles, and how
 
 | Data | How the extension uses it |
 |---|---|
-| Your Cornerstone session | On Reporting 2.0 pages, the page already holds a session token. The extension sends it only to that same Cornerstone portal, to read and save reports through Cornerstone's Reporting 2.0 API, as the report builder itself does. On email pages, the extension sends the same form requests as the page's own buttons, and your browser includes your Cornerstone sign-in with them as usual. To find the groups in an assignment's user criteria, it takes the session token Cornerstone's group pages hold and sends it only to Cornerstone's own API host for your portal's region (for example `us.api.csod.com`), to search groups by Group ID, as the group pages themselves do. The extension never stores your session or sends it anywhere else. |
+| Your Cornerstone session | On Reporting 2.0 pages, the page already holds a session token. The extension sends it only to that same Cornerstone portal, to read and save reports through Cornerstone's Reporting 2.0 API, as the report builder itself does. On email pages, the extension sends the same form requests as the page's own buttons, and your browser includes your Cornerstone sign-in with them as usual. For groups, it takes the session token Cornerstone's group pages hold and sends it only to Cornerstone's own API host for your portal's region (for example us.api.csod.com), to make the same Groups API requests the group pages make. The extension never stores your session or sends it anywhere else. |
 | Report definitions and calculated fields | Read from Cornerstone when you export, and saved to a file on your computer. Read from a file you choose when you import, and sent to your Cornerstone portal to create or update a report. |
-| Names of trainings, organizational units, users and list values | Looked up from your Cornerstone portal only to write a readable report recipe. By default, recipes leave out people's names. |
+| Names of trainings, organizational units, users and list values | Looked up from your Cornerstone portal only to write a readable report recipe, or to check a group import (see below). By default, recipes leave out people's names. |
 | Custom email settings | When you export, the email's title, addresses, type, timing, language, condition, recipients, Cc, availability, subject and message are read from Cornerstone and saved to a file on your computer. This includes the names of any people listed as recipients or in Cc, as Cornerstone shows them. When you import, they are read from a file you choose and entered into your Cornerstone portal's email form. |
 | Learning assignment settings | When you export, the extension opens each Assignment Summary you chose in a hidden frame, expands its sections and reads them: title, ID, status, dates, counts, removal and re-assignment settings, training items, options, schedule, user criteria and modification history. This includes the names of the people who created or changed the assignment, group owners, and any users named in the user criteria, with the username and manager Cornerstone shows. It is saved to a file on your computer. It does not read or export the learners assigned the training, only the counts. |
-| Group settings and criteria | For each group in an assignment's user criteria, and for the group on a View Group page when you export it, the extension reads the group's page (in a hidden frame, or the page you are on): title, description, status, Group ID, parent, owner, creator, dates, member count and dynamic criteria with their values, opening each "View N selected" list to read it. It also lists the people manually added to or manually excluded from the group, with their name, user ID, user name, manager and status. This includes the names of the group's owner and creator and of any users named in its criteria. It is saved to a file on your computer. It does not read or export the members who belong through the group's criteria, only the count. |
-| Display preferences | Whether "Choose items before importing" is on, which recipe detail level you chose, and which formats (HTML, JSON) you last chose for an assignment or group export. They are kept in your browser's local storage for the Cornerstone site and never leave your computer. |
+| Group settings and criteria | For each group you export, and for each group in an assignment's user criteria, the extension reads the group through Cornerstone's Groups API (or, if it cannot, from the group's page in a hidden frame or the page you are on): title, description, status, Group ID, parent, owner, creator, dates, member count and dynamic criteria with their values. It also lists the people manually added to or manually excluded from the group, with their name, user ID, user name, manager and status. This includes the names of the group's owner and creator and of any users named in its criteria. It is saved to a file on your computer. It does not read or export the members who belong through the group's criteria, only the count. |
+| Group import | When you import groups, the extension reads the file you choose in your browser. Before saving anything, it checks the file against your portal through the Groups API: it looks up each field, operator and value by name, looks up each person (the owner and the people added or excluded by hand) by user name or name to find their user ID, checks that the Group ID you chose is not already used, and asks Cornerstone to count the new group's members. Only after you click Save as draft does it send the new group (title, Group ID, description, settings, criteria, parent, owner and the user IDs of the people added or excluded by hand) to your portal, which saves it as an unpublished draft. It never publishes, changes or deletes a group. |
+| Files you compare or check for group usage | Compare Exports and Group Usage read only the files you choose, in your browser, and send nothing to Cornerstone or anywhere else. |
+| Display preferences | Whether "Choose items before importing" is on, which recipe detail level you chose, and which formats (HTML, JSON, Excel) you last chose for an assignment or group export. They are kept in your browser's local storage for the Cornerstone site and never leave your computer. |
 | Video links | On the Video Admin page, the extension shows the links to the video file that the page already holds (MP4 and HLS), with the names the video was uploaded and stored under. It sends no requests and saves nothing. |
 | Your tool settings | Which tools you switched off. They are kept in Chrome's extension storage, which Chrome copies to your other computers if you use browser sync. They are never sent to the developer. |
 | An import summary | After an email import, the list of what was added or skipped is kept in your browser's session storage until the page reloads and shows it, then deleted. |
@@ -40,21 +42,22 @@ It does nothing on any other website.
 
 The extension can only see and change what your own Cornerstone account can already see and change.
 
-## What it does not do
+### What it does not do
 
 - It does not send data to the developer, to analytics services or to any other third party.
 - It does not track your browsing or record your activity.
 - It does not download or run code from the internet.
 - It does not sell or share data, and does not use it for advertising, credit or lending decisions.
+- It does not publish, change or delete groups or learning assignments. Group import only saves new, unpublished drafts, and only when you click Save as draft.
 
-## Files you create
+### Files you create
 
-Exported settings files, email files, recipes, assignment details and group criteria are saved where you choose on your computer. You control who you share them with. Settings files can contain report filters and calculated field formulas; recipes name the trainings and organizational units used in filters; email files contain the full message text and the names of people in recipients or Cc; assignment details and group criteria name the groups, organizational units and users in each assignment's user criteria and each group's criteria. Check a file before you share it outside your organization.
+Exported settings files, email files, recipes, assignment details, group exports, Excel summaries, comparison reports and group usage reports are saved where you choose on your computer. You control who you share them with. Settings files can contain report filters and calculated field formulas; recipes name the trainings and organizational units used in filters; email files contain the full message text and the names of people in recipients or Cc; assignment details, group exports and Excel summaries name the groups, organizational units and users in each assignment's user criteria and each group's criteria, and the people added to or excluded from groups by hand; comparison and usage reports repeat what is in the files they were made from. Check a file before you share it outside your organization.
 
-## Changes to this policy
+### Changes to this policy
 
 If the extension ever changes how it handles data, this policy will be updated before the new version is published, and the effective date above will change.
 
-## Contact
+### Contact
 
-Questions about this policy: open an issue at https://github.com/willswordsatwork/cornerstone-userscripts/issues.
+Questions about this policy: open an issue at [https://github.com/willswordsatwork/cornerstone-userscripts/issues](https://github.com/willswordsatwork/cornerstone-userscripts/issues).

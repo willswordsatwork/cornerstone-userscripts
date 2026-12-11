@@ -3,8 +3,8 @@
 // @namespace    report-settings-toolkit
 // @homepageURL  https://github.com/willswordsatwork/cornerstone-userscripts
 // @supportURL   https://github.com/willswordsatwork/cornerstone-userscripts/issues
-// @version      1.3.1
-// @description  Adds an "Export assignment details" button to Learning Assignment Tool pages. On an Assignment Summary it exports that assignment; on Manage Learning Assignments it exports every assignment you tick. Saves a JSON file, a readable HTML document, or both, describing each assignment's training, options, schedule, user criteria (with each group's own criteria), removal and re-assignment settings and modification history. On a group's page it adds "Export group criteria" for that group alone.
+// @version      1.17.2
+// @description  Adds an "Export assignment details" button to Learning Assignment Tool pages. On an Assignment Summary it exports that assignment; on Manage Learning Assignments it exports every assignment you tick. Saves a JSON file, a readable HTML document, an Excel summary, or any of them, compares two saved exports, and shows which assignments use each group; describing each assignment's training, options, schedule, user criteria (with each group's own criteria), removal and re-assignment settings and modification history. On a group's page it adds "Export Group" for that group alone. On Manage Groups, each row's Row Actions menu gets "Export Group", "Export Groups" exports several groups at once, and "Import Group(s)" saves a new group from an exported file as a draft through the Groups API.
 // @match        https://*.csod.com/phnx/driver.aspx*
 // @match        https://*.csod.com/ui/acl-admin-ui/*
 // @grant        none
@@ -34,6 +34,22 @@
  *
  * Learners are not exported, only the counts on the summary.
  *
+ * Group criteria are read through the Groups API when it can describe the group
+ * fully (organizational-unit criteria; manually added and excluded members, owner
+ * and parent included, with their IDs);
+ * otherwise from the group's page, as before. API reads also save Cornerstone's
+ * IDs for each criterion (c.api), which the import uses directly.
+ *
+ * A file with several groups can be imported in one go: each is checked the
+ * same way, then the ones that pass are saved as drafts.
+ *
+ * Import, through the API: on Manage Groups, "Import Group(s)" picks a
+ * group export (or an assignment export with group criteria), looks up the IDs
+ * of its fields, operators and values through the Groups API (the values from
+ * the source group, checked by name against the file), shows the member count,
+ * and saves the new group as a draft in one request. It never publishes. If
+ * something cannot be matched, nothing is saved.
+ *
  * Reading is driven by the page's own markers (data-tag="et-summary-..."),
  * with labels and values taken as Cornerstone shows them, so settings it
  * adds later still come through.
@@ -44,7 +60,7 @@
 
   const FORMAT = 'csod-learning-assignment-details';
   const FORMAT_VERSION = 1;
-  const SCRIPT_VERSION = '1.3.1';   // keep in step with @version; shown in exports to spot an old copy
+  const SCRIPT_VERSION = '1.17.2';   // keep in step with @version; shown in exports to spot an old copy
   const SEL_KEY = 'csod-la-selected';
 
   const ROUTE_LIST = 'learning/enrolltraining/enrolltrainingmanagement';
@@ -849,7 +865,9 @@
           progress('group ' + (ref || title));
           const id = await findGroupId(ref, title, stop);
           if (!id) throw new Error('No group with Group ID "' + (ref || title) + '" was found.');
-          return readGroupAt((window.__CSOD_LA_GROUP_URL || location.origin + '/ui/acl-admin-ui/app/groups/') + id, stop, part => progress('group ' + (ref || title) + ' · ' + part));
+          const url = (window.__CSOD_LA_GROUP_URL || location.origin + '/ui/acl-admin-ui/app/groups/') + id;
+          const p = part => progress('group ' + (ref || title) + ' · ' + part);
+          return readGroupBest(id, url, stop, p, () => readGroupAt(url, stop, p));
         })());
       }
       try { it.group = await cache.get(key); } catch (e) {
@@ -1071,7 +1089,9 @@
 
   if (typeof window !== 'undefined' && window.__CSOD_LA_TEST) {
     window.__CSOD_LA = { tokens, build, readHeader, readSection, readAssignment, renderHtml, pagerOf, SECTIONS, exportAssignments, openFrame,
-      readGroup, readGroupIn, readGroupAt, renderGroupHtml, groupItems, addGroups };
+      readGroup, readGroupIn, readGroupAt, renderGroupHtml, groupItems, addGroups,
+      groupsInFile, splitValue,
+      unwrap, groupUsage, renderUsageHtml, usageSheets, buildXlsxSheets, compareFiles, renderCompareHtml, summarySheets, buildXlsx, prepareImport, apiCreateAll, groupFromApi, apiDate, readGroupBest, resolvePeople, resolveOwner, resolveParent, matchApiCriteria, ouIdsToCheck, checkApiValues, buildDelta, buildPreviewBody, buildDraftBody, apiCreate };
   }
 
   // ---------------------------------------------------------------- UI
@@ -1097,7 +1117,21 @@
   .csod-la-dlg.wide{max-width:1100px;height:90vh;max-height:90vh}
   .csod-la-dlg.wide .csod-la-body{flex:1;display:flex;flex-direction:column;gap:8px;overflow:hidden}
   .csod-la-dlg.wide p{margin:0}
-  .csod-la-frame{flex:1;width:100%;min-height:240px;border:1px solid #8d8d8d;background:#fff}`;
+  .csod-la-frame{flex:1;width:100%;min-height:240px;border:1px solid #8d8d8d;background:#fff}
+  .csod-la-ph{margin:10px 0 4px;font-weight:600;border-bottom:1px solid #e0e0e0}
+  .csod-la-todo{margin:0;padding-left:18px}
+  .csod-la-todo li{margin:3px 0}
+  .csod-la-mark{font-size:12px;margin-left:4px}
+  .csod-la-improw{display:grid;grid-template-columns:auto 1fr 1fr;gap:8px;align-items:end;padding:6px 0;border-bottom:1px solid #f0f0f0}
+  .csod-la-improw small,.csod-la-picklist summary small{color:#6f6f6f}
+  .csod-la-picklist details{border-bottom:1px solid #f0f0f0;padding:6px 0}
+  .csod-la-picklist summary{cursor:pointer}
+  .csod-la-detail{padding:4px 0 4px 18px}
+  @media (max-width:600px){.csod-la-improw{grid-template-columns:auto 1fr}}
+  .csod-la-pickbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
+  .csod-la-picklist{flex:1;overflow:auto;border:1px solid #c6c6c6;border-radius:4px;padding:2px 8px;min-height:120px}
+  .csod-la-picklist label{border-bottom:1px solid #f0f0f0}
+  .csod-la-mark.ok{color:#198038}.csod-la-mark.warn{color:#8e6a00}.csod-la-mark.bad{color:#da1e28}.csod-la-mark.none{color:#6f6f6f}`;
 
   function el(t, props, ...kids) {
     const e = document.createElement(t);
@@ -1124,6 +1158,547 @@
     return close;
   }
 
+  // ---------------------------------------------------------------- Excel summary
+  //
+  // A workbook made from the export file, one row per thing, for Excel, Power BI or a database.
+  //   Assignments export: Assignments, Training, User Criteria, and (with group criteria)
+  //                       Groups, Group Criteria, Group Members, each tied to its assignments.
+  //   Groups export:      Groups, Group Criteria, Group Members.
+  // Written as a plain .xlsx (Office Open XML, stored zip) with no library.
+
+  const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const fieldsText = list => (list || []).filter(f => f && (f.label || f.value))
+    .map(f => (f.group && f.group !== f.label ? f.group + ' › ' : '') + (f.label ? f.label + (f.value ? ': ' + f.value : '') : f.value)).join('; ');
+  const fieldVal = (list, label) => ((list || []).find(f => f.label === label) || {}).value || '';
+  const factOf = (a, label) => ((a.facts || []).find(f => f.label === label) || {}).value || '';
+  const groupRef = g => (((g && g.fields) || []).find(f => f.label === 'Group ID') || {}).value || '';
+  const yn = v => v === true ? 'Yes' : v === false ? 'No' : '';
+  const numOrText = v => /^-?[\d,]+(\.\d+)?$/.test(String(v).trim()) && String(v).replace(/,/g, '').length < 15 ? Number(String(v).replace(/,/g, '')) : v;
+
+  // The rows of each sheet. Returns [{ name, columns: [header], rows: [[cell]] }].
+  function summarySheets(file) {
+    const sheets = [];
+    const groupRows = [], critRows = [], memberRows = [];
+    const groupSeen = new Map();   // key -> index in groupRows, so a group used by several assignments is listed once
+    const addGroup = (g, usedBy) => {
+      const key = (g.groupId || '') + '|' + (groupRef(g) || g.title);
+      if (groupSeen.has(key)) {
+        const row = groupRows[groupSeen.get(key)];
+        if (usedBy && !row[row.length - 1].split('; ').includes(usedBy)) row[row.length - 1] = row[row.length - 1] ? row[row.length - 1] + '; ' + usedBy : usedBy;
+        return;
+      }
+      const secs = (g.sections || []).slice().sort((a, b) => (+a.id || 0) - (+b.id || 0));
+      const crits = secs.reduce((n, s) => n + (s.criteria || []).length, 0);
+      const plain = secs.map((s, si) => '(' + (s.criteria || []).map(c => c.field + ' ' + c.operator + ' ' + (c.values || []).map(v => splitValue(v).name).join(', ')).join(' AND ') + ')').join(' OR ');
+      groupSeen.set(key, groupRows.length);
+      groupRows.push([g.groupId || '', g.title || '', groupRef(g), fieldVal(g.fields, 'Parent'), fieldVal(g.fields, 'Owner'), yn(g.active), yn(g.frozen),
+        numOrText(String(g.members || '').replace(/\s*Members?$/i, '')), g.lastProcessed || '', yn(g.excludeAbsentMembers), secs.length, crits,
+        g.manuallyAdded ? g.manuallyAdded.members.length : 0, g.manuallyExcluded ? g.manuallyExcluded.members.length : 0,
+        plain, g.description || '', g.readFrom || '', (g.warnings || []).join(' '), g.url || '', usedBy || '']);
+      secs.forEach((s, si) => (s.criteria || []).forEach((c, ci) => {
+        const vals = (c.values || []).map((v, vi) => splitValue(v, c.valueDetails && c.valueDetails[vi]));
+        critRows.push([g.groupId || '', g.title || '', groupRef(g), si + 1, ci + 1, c.field || '', c.operator || '',
+          vals.map(v => v.name).join('; '), vals.map(v => v.id).join('; '), c.valueCount || vals.length]);
+      }));
+      [['Manually added', g.manuallyAdded], ['Manually excluded', g.manuallyExcluded]].forEach(([kind, list]) => ((list && list.members) || []).forEach(p => {
+        memberRows.push([g.groupId || '', g.title || '', groupRef(g), kind, p.name || '', p.id || '', p.userName || '', p.manager || '', p.status || '']);
+      }));
+    };
+
+    if (file.assignments) {
+      const progressLabels = [];
+      file.assignments.forEach(a => (a.progress || []).forEach(p => { if (!progressLabels.includes(p.label)) progressLabels.push(p.label); }));
+      const aRows = [], tRows = [], uRows = [];
+      for (const a of file.assignments) {
+        const S = a.sections || {};
+        const setup = S.setup, users = S.users;
+        const training = setup && setup.items.length ? setup.items.map(i => i.title) : (a.trainingList || []);
+        const groups = groupItems(a).map(it => it.title.replace(/^All users in Group:\s*/i, ''));
+        const name = (a.id ? a.id + ' ' : '') + (a.title || '');
+        aRows.push([a.id || '', a.title || '', a.status || '', factOf(a, 'Type'), factOf(a, 'Recurrence'), numOrText(factOf(a, 'Training')), numOrText(factOf(a, 'Assigned Users')),
+          a.createdBy || '', a.createdDate || '', a.description || '',
+          training.join('; '), users ? users.items.map(i => i.title).join('; ') : '', groups.join('; '),
+          fieldsText(S.options && S.options.fields), fieldsText(S.schedule && S.schedule.fields), fieldsText(a.settings && a.settings.fields),
+          ...progressLabels.map(l => numOrText(((a.progress || []).find(p => p.label === l) || {}).value || '')),
+          (a.warnings || []).join(' '), a.url || '']);
+        (setup ? setup.items : (a.trainingList || []).map(t => ({ title: t, fields: [] }))).forEach((it, i) => {
+          tRows.push([a.id || '', a.title || '', i + 1, it.title || '', it.type || '', fieldsText(it.fields), it.description || '', it.link || '']);
+        });
+        (users ? users.items : []).forEach((it, i) => {
+          uRows.push([a.id || '', a.title || '', i + 1, it.title || '', it.type || fieldVal(it.fields, 'Type'), fieldsText(it.fields), it.group ? 'Yes' : it.groupError ? 'No: ' + it.groupError : '']);
+          if (it.group) addGroup(it.group, name);
+        });
+      }
+      sheets.push({ name: 'Assignments', columns: ['Assignment ID', 'Title', 'Status', 'Type', 'Recurrence', 'Training Count', 'Assigned Users', 'Created By', 'Created',
+        'Description', 'Training', 'User Criteria', 'Groups', 'Options', 'Schedule', 'Removal and Re-assignment', ...progressLabels.map(l => 'Progress: ' + l), 'Warnings', 'URL'], rows: aRows });
+      sheets.push({ name: 'Training', columns: ['Assignment ID', 'Assignment', '#', 'Training', 'Type', 'Details', 'Description', 'Link'], rows: tRows });
+      sheets.push({ name: 'User Criteria', columns: ['Assignment ID', 'Assignment', '#', 'Criterion', 'Type', 'Details', 'Group Criteria Read'], rows: uRows });
+    } else {
+      (file.groups || []).forEach(g => addGroup(g, ''));
+    }
+    if (groupRows.length || file.groups) {
+      const cols = ['Internal ID', 'Title', 'Group ID', 'Parent', 'Owner', 'Active', 'Frozen', 'Members', 'Last Processed', 'Exclude Absent Members',
+        'Sections', 'Criteria', 'Manually Added', 'Manually Excluded', 'Criteria (Plain Text)', 'Description', 'Read From', 'Warnings', 'URL', 'Used By Assignments'];
+      if (!file.assignments) { cols.pop(); groupRows.forEach(r => r.pop()); }
+      sheets.push({ name: 'Groups', columns: cols, rows: groupRows });
+      sheets.push({ name: 'Group Criteria', columns: ['Internal ID', 'Group', 'Group ID', 'Section', '#', 'Field', 'Operator', 'Values', 'Value IDs', 'Value Count'], rows: critRows });
+      sheets.push({ name: 'Group Members', columns: ['Internal ID', 'Group', 'Group ID', 'List', 'Name', 'User ID', 'User Name', 'Manager', 'Status'], rows: memberRows });
+    }
+    return sheets;
+  }
+
+  function xmlText(v) {
+    return String(v).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function colName(n) { let s = ''; for (n++; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s; return s; }
+
+  function sheetXml(sh) {
+    const all = [sh.columns].concat(sh.rows);
+    const width = sh.columns.map((c, i) => Math.min(60, Math.max(8, ...all.slice(0, 200).map(r => String(r[i] == null ? '' : r[i]).length + 2))));
+    const cell = (v, r, c, head) => {
+      const ref = colName(c) + (r + 1);
+      if (v == null || v === '') return '';
+      if (typeof v === 'number' && isFinite(v)) return '<c r="' + ref + '"' + (head ? ' s="1"' : '') + '><v>' + v + '</v></c>';
+      let t = String(v);
+      if (t.length > 32000) t = t.slice(0, 32000) + ' … (cut: Excel cells hold 32,767 characters)';
+      return '<c r="' + ref + '" t="inlineStr"' + (head ? ' s="1"' : ' s="2"') + '><is><t xml:space="preserve">' + xmlText(t) + '</t></is></c>';
+    };
+    const rows = all.map((r, ri) => '<row r="' + (ri + 1) + '">' + r.map((v, ci) => cell(v, ri, ci, ri === 0)).join('') + '</row>').join('');
+    const last = colName(sh.columns.length - 1) + Math.max(1, all.length);
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+      '<cols>' + width.map((w, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>').join('') + '</cols>' +
+      '<sheetData>' + rows + '</sheetData><autoFilter ref="A1:' + last + '"/></worksheet>';
+  }
+
+  function buildXlsx(file) {
+    return buildXlsxSheets(summarySheets(file), file.groups ? 'Group criteria' : 'Learning assignment details', file);
+  }
+
+  function buildXlsxSheets(sheets, title, file) {
+    file = file || {};
+    const names = sheets.map(s => s.name.replace(/[\\/?*[\]:]/g, '').slice(0, 31));
+    const files = [
+      { name: '[Content_Types].xml', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+        '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' +
+        sheets.map((s, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') + '</Types>' },
+      { name: '_rels/.rels', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>' },
+      { name: 'docProps/core.xml', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
+        '<dc:title>' + xmlText(title) + '</dc:title><dc:creator>' + xmlText('Export script ' + (file.script || SCRIPT_VERSION)) + '</dc:creator>' +
+        '<dcterms:created xsi:type="dcterms:W3CDTF">' + xmlText(file.exportedAt || new Date().toISOString()).replace(/\.\d+Z$/, 'Z') + '</dcterms:created></cp:coreProperties>' },
+      { name: 'xl/workbook.xml', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' +
+        names.map((n, i) => '<sheet name="' + xmlText(n) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets><definedNames>' +
+        sheets.map((s, i) => '<definedName name="_xlnm._FilterDatabase" localSheetId="' + i + '" hidden="1">\'' + xmlText(names[i]) + '\'!$A$1:$' + colName(s.columns.length - 1) + '$' + Math.max(1, s.rows.length + 1) + '</definedName>').join('') +
+        '</definedNames></workbook>' },
+      { name: 'xl/_rels/workbook.xml.rels', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        sheets.map((s, i) => '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join('') +
+        '<Relationship Id="rId' + (sheets.length + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
+      { name: 'xl/styles.xml', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+        '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDDE7F7"/></patternFill></fill></fills>' +
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+        '<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+        '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>' +
+        '<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>' +
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' }
+    ].concat(sheets.map((s, i) => ({ name: 'xl/worksheets/sheet' + (i + 1) + '.xml', text: sheetXml(s) })));
+    return zipFiles(files);
+  }
+
+  // ---------------------------------------------------------------- Compare two exports
+  //
+  // Pick two JSON files this script saved (both group exports, or both assignment
+  // exports) and get a report of what differs. It works on the files alone: nothing
+  // is read from or changed in Cornerstone.
+  //
+  // What counts as a difference is what defines the group or assignment: settings,
+  // criteria (in any order), values, members, training, options and schedule.
+  // Things that change by themselves (member counts, last processed, progress) are
+  // listed separately as "also changed", and history, notes and IDs are ignored.
+
+  const cmpNorm = s => clean(s).toLowerCase();
+  const valueName = (c, i) => splitValue(c.values[i], c.valueDetails && c.valueDetails[i]).name;
+  const critValues = c => (c.values || []).map((v, i) => valueName(c, i));
+  const critKey = c => cmpNorm(c.field) + '|' + cmpNorm(c.operator);
+  const critSigOf = c => critKey(c) + '|' + critValues(c).map(cmpNorm).sort().join('\u0001');
+  const critText = c => c.field + ' ' + c.operator + ' ' + critValues(c).join(', ');
+  const personKey = p => cmpNorm(p.userName || p.id || p.name);
+
+  // One file's items, keyed so the same group or assignment in the other file can be found.
+  function compareItems(file) {
+    if (file && file.format === GROUP_FORMAT && Array.isArray(file.groups)) {
+      return { kind: 'group', items: file.groups.map(g => ({ obj: g, name: g.title || groupRef(g) || g.groupId, keys: [g.groupId && 'id:' + g.groupId, groupRef(g) && 'ref:' + cmpNorm(groupRef(g)), g.title && 'title:' + cmpNorm(g.title)].filter(Boolean) })) };
+    }
+    if (file && file.format === FORMAT && Array.isArray(file.assignments)) {
+      return { kind: 'assignment', items: file.assignments.map(a => ({ obj: a, name: (a.id ? a.id + ' ' : '') + (a.title || ''), keys: [a.id && 'id:' + a.id, a.title && 'title:' + cmpNorm(a.title)].filter(Boolean) })) };
+    }
+    if (file && Array.isArray(file.sections) && 'title' in file) return compareItems({ format: GROUP_FORMAT, groups: [file] });
+    throw new Error('This is not a group or assignment export from this script.');
+  }
+
+  // Pair the items of two files: by internal ID, then Group ID or assignment ID, then title.
+  // Two files of one item each are paired even when nothing matches (an original and its copy).
+  function pairItems(left, right) {
+    const pairs = [], usedR = new Set();
+    for (const l of left) {
+      let hit = null;
+      for (const k of l.keys) { hit = right.find(r => !usedR.has(r) && r.keys.includes(k)); if (hit) break; }
+      if (hit) usedR.add(hit);
+      pairs.push({ a: l, b: hit });
+    }
+    right.filter(r => !usedR.has(r)).forEach(r => pairs.push({ a: null, b: r }));
+    if (left.length === 1 && right.length === 1 && pairs.length === 2) return [{ a: left[0], b: right[0], forced: true }];
+    return pairs;
+  }
+
+  // Changes between two lists of "label: value" pairs.
+  function fieldChanges(before, after, skip) {
+    const key = f => cmpNorm((f.group && f.group !== f.label ? f.group + ' › ' : '') + f.label);
+    const label = f => (f.group && f.group !== f.label ? f.group + ' › ' : '') + (f.label || '(no label)');
+    const A = new Map(), B = new Map();
+    (before || []).forEach(f => { if (f && (f.label || f.value) && !(skip || []).includes(f.label)) A.set(key(f), f); });
+    (after || []).forEach(f => { if (f && (f.label || f.value) && !(skip || []).includes(f.label)) B.set(key(f), f); });
+    const out = [];
+    A.forEach((f, k) => {
+      const g = B.get(k);
+      if (!g) out.push({ what: label(f), before: f.value, after: null });
+      else if (clean(f.value) !== clean(g.value)) out.push({ what: label(f), before: f.value, after: g.value });
+    });
+    B.forEach((g, k) => { if (!A.has(k)) out.push({ what: label(g), before: null, after: g.value }); });
+    return out;
+  }
+  const change = (what, before, after) => clean(before) === clean(after) ? null : { what, before, after };
+
+  // A group's definition, compared. Returns { settings, sections, members, also } (lists of changes).
+  function diffGroup(a, b) {
+    const yesNo2 = v => v === true ? 'Yes' : v === false ? 'No' : '';
+    const settings = [
+      change('Title', a.title, b.title),
+      change('Group ID', groupRef(a), groupRef(b)),
+      change('Description', a.description, b.description),
+      change('Active', yesNo2(a.active), yesNo2(b.active)),
+      change('Freeze group processing', yesNo2(a.frozen), yesNo2(b.frozen)),
+      change('Exclude absent members', yesNo2(a.excludeAbsentMembers), yesNo2(b.excludeAbsentMembers))
+    ].filter(Boolean).concat(fieldChanges(a.fields, b.fields, ['Group ID', 'Creator', 'Created']));
+
+    // Sections in any order: identical ones first, then the closest remaining.
+    const secsOf = g => (g.sections || []).slice().sort((x, y) => (+x.id || 0) - (+y.id || 0))
+      .map((s, i) => ({ n: i + 1, s, sigs: (s.criteria || []).map(critSigOf).sort() }));
+    const A = secsOf(a), B = secsOf(b);
+    const pairs = [], usedB = new Set(), leftA = [];
+    A.forEach(x => {
+      const same = B.find(y => !usedB.has(y) && y.sigs.join('\u0002') === x.sigs.join('\u0002'));
+      if (same) { usedB.add(same); pairs.push({ x, y: same, same: true }); } else leftA.push(x);
+    });
+    const score = (x, y) => x.s.criteria.filter(c => y.s.criteria.some(d => critKey(c) === critKey(d))).length;
+    leftA.forEach(x => {
+      let best = null, bestScore = 0;
+      B.forEach(y => { if (!usedB.has(y)) { const sc = score(x, y); if (sc > bestScore) { best = y; bestScore = sc; } } });
+      if (best) { usedB.add(best); pairs.push({ x, y: best }); } else pairs.push({ x, y: null });
+    });
+    B.filter(y => !usedB.has(y)).forEach(y => pairs.push({ x: null, y }));
+    const sections = [];
+    pairs.forEach(p => {
+      if (p.same) return;
+      if (!p.y) { sections.push({ what: 'Section ' + p.x.n + ' removed', items: p.x.s.criteria.map(c => ({ kind: 'removed', text: critText(c) })) }); return; }
+      if (!p.x) { sections.push({ what: 'Section ' + p.y.n + ' added', items: p.y.s.criteria.map(c => ({ kind: 'added', text: critText(c) })) }); return; }
+      const items = [], restB = p.y.s.criteria.slice();
+      p.x.s.criteria.forEach(c => {
+        const exact = restB.find(d => critSigOf(d) === critSigOf(c));
+        if (exact) { restB.splice(restB.indexOf(exact), 1); return; }
+        const sameField = restB.find(d => critKey(d) === critKey(c));
+        if (sameField) {
+          restB.splice(restB.indexOf(sameField), 1);
+          const va = critValues(c), vb = critValues(sameField);
+          const gone = va.filter(v => !vb.some(w => cmpNorm(w) === cmpNorm(v)));
+          const added = vb.filter(v => !va.some(w => cmpNorm(w) === cmpNorm(v)));
+          items.push({ kind: 'changed', text: c.field + ' ' + c.operator, gone, added });
+          return;
+        }
+        const otherOp = restB.find(d => cmpNorm(d.field) === cmpNorm(c.field) && critValues(d).map(cmpNorm).sort().join() === critValues(c).map(cmpNorm).sort().join());
+        if (otherOp) { restB.splice(restB.indexOf(otherOp), 1); items.push({ kind: 'changed', text: c.field + ': "' + c.operator + '" became "' + otherOp.operator + '" (' + critValues(c).join(', ') + ')' }); return; }
+        items.push({ kind: 'removed', text: critText(c) });
+      });
+      restB.forEach(d => items.push({ kind: 'added', text: critText(d) }));
+      sections.push({ what: 'Section ' + p.x.n + (p.x.n !== p.y.n ? ' (now section ' + p.y.n + ')' : ''), items });
+    });
+
+    const members = [];
+    [['Manually added', 'manuallyAdded'], ['Manually excluded', 'manuallyExcluded']].forEach(([label, k]) => {
+      const pa = (a[k] && a[k].members) || [], pb = (b[k] && b[k].members) || [];
+      const ka = new Set(pa.map(personKey)), kb = new Set(pb.map(personKey));
+      const who = p => p.name + (p.userName ? ' (' + p.userName + ')' : p.id ? ' (' + p.id + ')' : '');
+      pa.filter(p => !kb.has(personKey(p))).forEach(p => members.push({ kind: 'removed', text: label + ': ' + who(p) }));
+      pb.filter(p => !ka.has(personKey(p))).forEach(p => members.push({ kind: 'added', text: label + ': ' + who(p) }));
+    });
+    const also = [change('Members', a.members, b.members), change('Last processed', a.lastProcessed, b.lastProcessed)].filter(Boolean);
+    return { settings, sections, members, also, same: !settings.length && !sections.length && !members.length };
+  }
+
+  const trainingOf = a => {
+    const items = a.sections && a.sections.setup && a.sections.setup.items;
+    return (items && items.length ? items.map(i => i.title) : (a.trainingList || []).map(t => t.replace(/\s+-\s+[\d.]+$/, ''))).filter(Boolean);
+  };
+  const userItemsOf = a => (a.sections && a.sections.users && a.sections.users.items) || [];
+
+  // An assignment, compared. Groups that appear in both are compared too.
+  function diffAssignment(a, b) {
+    const settings = [
+      change('Title', a.title, b.title),
+      change('Status', a.status, b.status),
+      change('Description', a.description, b.description)
+    ].filter(Boolean).concat(fieldChanges(a.facts, b.facts, ['Assigned Users', 'Training', 'Status']));
+    const listDiff = (la, lb) => {
+      const ka = la.map(cmpNorm), kb = lb.map(cmpNorm);
+      return la.filter((t, i) => !kb.includes(ka[i])).map(t => ({ kind: 'removed', text: t }))
+        .concat(lb.filter((t, i) => !ka.includes(kb[i])).map(t => ({ kind: 'added', text: t })));
+    };
+    const training = listDiff(trainingOf(a), trainingOf(b));
+    // Training details (version, due dates on the card) for training in both.
+    const S = x => x.sections || {};
+    const cards = x => new Map(((S(x).setup && S(x).setup.items) || []).map(i => [cmpNorm(i.title), i]));
+    const ca = cards(a), cb = cards(b);
+    ca.forEach((i, k) => { const j = cb.get(k); if (j) fieldChanges(i.fields, j.fields).forEach(c => training.push({ kind: 'changed', text: i.title + ' › ' + c.what, before: c.before, after: c.after })); });
+    const users = listDiff(userItemsOf(a).map(i => i.title), userItemsOf(b).map(i => i.title));
+    const options = fieldChanges(S(a).options && S(a).options.fields, S(b).options && S(b).options.fields);
+    const schedule = fieldChanges(S(a).schedule && S(a).schedule.fields, S(b).schedule && S(b).schedule.fields);
+    const removal = fieldChanges(a.settings && a.settings.fields, b.settings && b.settings.fields);
+    // The groups in both assignments, compared by their criteria.
+    const groups = [];
+    const gOf = x => new Map(userItemsOf(x).filter(i => i.group).map(i => [cmpNorm(i.title), i.group]));
+    const ga = gOf(a), gb = gOf(b);
+    ga.forEach((g, k) => { const h = gb.get(k); if (h) { const d = diffGroup(g, h); if (!d.same) groups.push({ name: g.title, diff: d }); } });
+    const also = fieldChanges(a.facts, b.facts).filter(c => ['Assigned Users', 'Training'].includes(c.what))
+      .concat(fieldChanges(a.progress, b.progress).map(c => ({ what: 'Progress › ' + c.what, before: c.before, after: c.after })));
+    const same = !settings.length && !training.length && !users.length && !options.length && !schedule.length && !removal.length && !groups.length;
+    return { settings, training, users, options, schedule, removal, groups, also, same };
+  }
+
+  // The whole comparison, as data. Exposed for testing.
+  function compareFiles(fa, fb) {
+    const A = compareItems(fa), B = compareItems(fb);
+    if (A.kind !== B.kind) throw new Error('One file is ' + (A.kind === 'group' ? 'a group' : 'an assignment') + ' export and the other ' + (B.kind === 'group' ? 'a group' : 'an assignment') + ' export: compare two of the same kind.');
+    const pairs = pairItems(A.items, B.items).map(p => ({
+      a: p.a, b: p.b, forced: !!p.forced,
+      diff: p.a && p.b ? (A.kind === 'group' ? diffGroup(p.a.obj, p.b.obj) : diffAssignment(p.a.obj, p.b.obj)) : null
+    }));
+    return { kind: A.kind, pairs };
+  }
+
+  function renderCompareHtml(result, nameA, nameB) {
+    const kind = result.kind, Kind = kind === 'group' ? 'Group' : 'Assignment';
+    const v = x => x == null || x === '' ? '<span class="none">(none)</span>' : esc(x);
+    const changeRow = c => '<tr><td>' + esc(c.what) + '</td><td class="was">' + v(c.before) + '</td><td class="now">' + v(c.after) + '</td></tr>';
+    const table = (title, list) => list.length ? '<h4>' + esc(title) + '</h4><table><tr><th></th><th>Before</th><th>After</th></tr>' + list.map(changeRow).join('') + '</table>' : '';
+    const item = i => {
+      const mark = i.kind === 'added' ? '<b class="add">+</b> ' : i.kind === 'removed' ? '<b class="del">−</b> ' : '<b class="chg">~</b> ';
+      let t = mark + esc(i.text);
+      if (i.gone && i.gone.length) t += '<br><span class="del">removed:</span> ' + esc(i.gone.join(', '));
+      if (i.added && i.added.length) t += '<br><span class="add">added:</span> ' + esc(i.added.join(', '));
+      if (i.before != null || i.after != null) t += ': ' + v(i.before) + ' → ' + v(i.after);
+      return '<li class="' + i.kind + '">' + t + '</li>';
+    };
+    const list = (title, items) => items.length ? '<h4>' + esc(title) + '</h4><ul>' + items.map(item).join('') + '</ul>' : '';
+    const groupBody = d => table('Settings', d.settings) +
+      d.sections.map(s => list(s.what, s.items.length ? s.items : [{ kind: 'changed', text: 'moved, otherwise the same' }])).join('') +
+      list('Manually added and excluded members', d.members) +
+      (d.also.length ? '<details><summary>Also changed (not part of the definition)</summary>' + table('', d.also) + '</details>' : '');
+    const asgBody = d => table('Settings', d.settings) + list('Training', d.training) + list('User criteria', d.users) +
+      table('Options', d.options) + table('Schedule', d.schedule) + table('Removal and re-assignment', d.removal) +
+      d.groups.map(g => '<div class="sub"><h4>Group: ' + esc(g.name) + '</h4>' + groupBody(g.diff) + '</div>').join('') +
+      (d.also.length ? '<details><summary>Also changed (counts and progress)</summary>' + table('', d.also) + '</details>' : '');
+    const P = result.pairs;
+    const changed = P.filter(p => p.diff && !p.diff.same), same = P.filter(p => p.diff && p.diff.same);
+    const onlyA = P.filter(p => !p.b), onlyB = P.filter(p => !p.a);
+    const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+    let body = '<h1>Comparison of ' + kind + ' exports</h1><table class="files"><tr><th>Before</th><td>' + esc(nameA) + '</td></tr><tr><th>After</th><td>' + esc(nameB) + '</td></tr></table>' +
+      '<p class="sum">' + [plural(changed.length, kind) + ' changed', same.length + ' the same', onlyA.length ? onlyA.length + ' only in Before' : '', onlyB.length ? onlyB.length + ' only in After' : ''].filter(Boolean).join(' · ') + '</p>';
+    if (changed.length) body += changed.map(p => '<section><h2>' + esc(p.a.name) + (p.forced || cmpNorm(p.a.name) !== cmpNorm(p.b.name) ? ' <span class="vs">compared with</span> ' + esc(p.b.name) : '') + '</h2>' + (kind === 'group' ? groupBody(p.diff) : asgBody(p.diff)) + '</section>').join('');
+    if (onlyA.length) body += '<section><h2>Only in Before</h2><ul>' + onlyA.map(p => '<li class="removed"><b class="del">−</b> ' + esc(p.a.name) + '</li>').join('') + '</ul></section>';
+    if (onlyB.length) body += '<section><h2>Only in After</h2><ul>' + onlyB.map(p => '<li class="added"><b class="add">+</b> ' + esc(p.b.name) + '</li>').join('') + '</ul></section>';
+    if (same.length) body += '<section><h2>The same</h2><ul>' + same.map(p => '<li>' + esc(p.a.name) + (p.forced || cmpNorm(p.a.name) !== cmpNorm(p.b.name) ? ' = ' + esc(p.b.name) : '') +
+      (p.diff.also.length ? ' <span class="none">(' + p.diff.also.map(c => c.what.toLowerCase()).join(', ') + ' changed)</span>' : '') + '</li>').join('') + '</ul></section>';
+    const css = 'body{font:14px/1.45 Arial,sans-serif;color:#161616;margin:24px;max-width:1000px}h1{font-size:22px}h2{font-size:17px;border-bottom:2px solid #1048ca;padding-bottom:3px;margin-top:28px}' +
+      'h4{margin:14px 0 4px}table{border-collapse:collapse;margin:4px 0}td,th{border:1px solid #d0d0d0;padding:4px 8px;text-align:left;vertical-align:top}th{background:#f2f4f8}' +
+      'td.was{background:#fff1f1}td.now{background:#effaf1}.files th{width:70px}.sum{font-weight:600}.vs{font-weight:normal;color:#6f6f6f;font-size:14px}' +
+      'ul{margin:2px 0;padding-left:20px;list-style:none}li{margin:3px 0}.add{color:#198038}.del{color:#da1e28}.chg{color:#8e6a00}.none{color:#6f6f6f;font-style:italic}' +
+      '.sub{border-left:3px solid #c6c6c6;padding-left:12px;margin:10px 0}details{margin:10px 0;color:#525252}summary{cursor:pointer}@media print{details{display:none}}';
+    return '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>Comparison: ' + esc(nameA) + ' / ' + esc(nameB) + '</title><style>' + css + '</style></head><body>\n' + body + '\n</body></html>\n';
+  }
+
+  function pickOneFile(btn, label, onFile) {
+    pickJsonFile().then(f => { btn.textContent = f.name; btn.title = f.name; onFile(f); label.textContent = ''; },
+      e => { label.textContent = e.message; });
+  }
+
+  function compareDialog() {
+    let fa = null, fb = null;
+    const warn = el('div', { className: 'csod-la-warn', style: 'display:none' });
+    const status = el('span', { className: 'csod-la-status' });
+    const pickA = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Choose file…' });
+    const pickB = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Choose file…' });
+    pickA.addEventListener('click', () => pickOneFile(pickA, status, f => { fa = f; }));
+    pickB.addEventListener('click', () => pickOneFile(pickB, status, f => { fb = f; }));
+    dialog('Compare Exports', [
+      el('p', { textContent: 'Choose two JSON files saved by this script: two group exports, or two assignment exports (for example before and after a change, or a group and its copy). The report lists what differs. It reads the files only: nothing in Cornerstone is read or changed.' }),
+      el('div', { className: 'csod-la-pickbar' }, el('b', { textContent: 'Before:', style: 'width:60px' }), pickA),
+      el('div', { className: 'csod-la-pickbar' }, el('b', { textContent: 'After:', style: 'width:60px' }), pickB),
+      status, warn
+    ], [
+      { text: 'Cancel', secondary: true },
+      { text: 'Compare', onClick: close => {
+        if (!fa || !fb) { warn.textContent = 'Choose both files.'; warn.style.display = ''; return; }
+        let result;
+        try { result = compareFiles(fa.data, fb.data); } catch (e) { warn.textContent = e.message; warn.style.display = ''; return; }
+        close();
+        showCompare(result, fa.name, fb.name);
+      } }
+    ]);
+  }
+
+  function showCompare(result, nameA, nameB) {
+    const html = renderCompareHtml(result, nameA, nameB);
+    const frame = el('iframe', { className: 'csod-la-frame', title: 'Comparison report' });
+    frame.setAttribute('sandbox', 'allow-same-origin');
+    frame.srcdoc = html;
+    const strip = n => n.replace(/\.json$/i, '');
+    dialog('Comparison', [frame], [
+      { text: 'Close', secondary: true },
+      { text: 'Save report', onClick: () => download(('comparison ' + strip(nameA) + ' vs ' + strip(nameB)).replace(/[\\/:*?"<>|]+/g, '').slice(0, 150) + '.html', html, 'text/html') }
+    ], true);
+  }
+
+  // ---------------------------------------------------------------- Group usage
+  //
+  // Which assignments use which group, worked out from assignment export files
+  // (JSON saved by "Export assignment details"). Several files can be read at once.
+  // A group counts as used when an assignment's user criteria include "All users in
+  // Group: ...". The report is only as current as the files: each file's export date
+  // is shown. Nothing in Cornerstone is read or changed.
+
+  function pickJsonFiles() {
+    return new Promise((resolve, reject) => {
+      const inp = el('input', { type: 'file', accept: '.json,application/json', multiple: true });
+      inp.style.display = 'none';
+      inp.addEventListener('change', async () => {
+        const list = Array.from(inp.files || []);
+        inp.remove();
+        if (!list.length) return;
+        const out = [], bad = [];
+        for (const f of list) {
+          try { out.push({ name: f.name, data: JSON.parse(await f.text()) }); } catch (e) { bad.push(f.name); }
+        }
+        if (bad.length && !out.length) reject(new Error('Not valid JSON: ' + bad.join(', ') + '.'));
+        else resolve({ files: out, bad });
+      });
+      document.body.append(inp);
+      inp.click();
+    });
+  }
+
+  // { groups: [{ key, title, ref, groupId, uses: [{ id, title, status, url, file }] }], files: [{ name, exportedAt, assignments }], skipped: [name], noGroups: n }
+  function groupUsage(files) {
+    const groups = new Map(), seenAsg = new Set(), fileInfo = [], skipped = [];
+    let noGroups = 0;
+    // Newest export first, so an assignment found in several files is taken from the newest.
+    const stamp = f => (f.data && Date.parse(f.data.exportedAt)) || 0;
+    files = files.slice().sort((x, y) => stamp(y) - stamp(x));
+    for (const f of files) {
+      const d = f.data;
+      if (!d || d.format !== FORMAT || !Array.isArray(d.assignments)) { skipped.push(f.name); continue; }
+      fileInfo.push({ name: f.name, exportedAt: d.exportedAt || '', assignments: d.assignments.length });
+      for (const a of d.assignments) {
+        const akey = a.id ? 'id:' + a.id : 'title:' + cmpNorm(a.title);
+        if (seenAsg.has(akey)) continue;   // the same assignment in two files: count it once
+        seenAsg.add(akey);
+        const items = groupItems(a);
+        if (!items.length) { noGroups++; continue; }
+        for (const it of items) {
+          const ref = clean(fieldVal(it.fields, 'ID'));
+          const title = clean(it.title.replace(/^All users in Group:\s*/i, ''));
+          const key = ref ? 'ref:' + cmpNorm(ref) : 'title:' + cmpNorm(title);
+          if (!groups.has(key)) groups.set(key, { key, title, ref, groupId: (it.group && it.group.groupId) || '', uses: [] });
+          const g = groups.get(key);
+          if (!g.groupId && it.group && it.group.groupId) g.groupId = it.group.groupId;
+          g.uses.push({ id: a.id || '', title: a.title || '', status: a.status || '', url: a.url || '', file: f.name });
+        }
+      }
+    }
+    const list = Array.from(groups.values()).sort((x, y) => cmpNorm(x.title).localeCompare(cmpNorm(y.title)));
+    list.forEach(g => g.uses.sort((x, y) => cmpNorm(x.title).localeCompare(cmpNorm(y.title))));
+    return { groups: list, files: fileInfo, skipped, noGroups, assignments: seenAsg.size };
+  }
+
+  // Does a usage entry describe this group (internal ID, Group ID, or title)?
+  function usageMatches(g, focus) {
+    if (!focus) return true;
+    if (focus.groupId && g.groupId && String(focus.groupId) === String(g.groupId)) return true;
+    if (focus.ref && g.ref && cmpNorm(focus.ref) === cmpNorm(g.ref)) return true;
+    return !!(focus.title && cmpNorm(focus.title) === cmpNorm(g.title));
+  }
+
+  function renderUsageHtml(u, focus) {
+    const shown = u.groups.filter(g => usageMatches(g, focus));
+    if (focus && !focus.title && !focus.ref) focus = Object.assign({}, focus, { title: shown.length ? shown[0].title : 'this group' });
+    const when = s => { const d = new Date(s); return s && !isNaN(d) ? d.toLocaleString('en-US') : 'unknown date'; };
+    const asgLink = a => (a.url ? '<a href="' + esc(a.url) + '" target="_blank" rel="noopener">' + esc(a.title || a.id) + '</a>' : esc(a.title || a.id));
+    let body = '<h1>' + (focus ? 'Where "' + esc(focus.title || focus.ref) + '" is used' : 'Group usage') + '</h1>';
+    body += '<p class="src">From ' + u.files.length + ' assignment export file' + (u.files.length === 1 ? '' : 's') + ' (' + u.assignments + ' assignment' + (u.assignments === 1 ? '' : 's') + '): ' +
+      u.files.map(f => esc(f.name) + ' <span class="none">(exported ' + esc(when(f.exportedAt)) + ')</span>').join('; ') +
+      '. Assignments created or changed since then are not included.</p>';
+    if (u.skipped.length) body += '<p class="warn">Not assignment exports, so skipped: ' + esc(u.skipped.join(', ')) + '.</p>';
+    if (focus) {
+      if (!shown.length) body += '<p class="sum">No assignment in these files uses this group.</p>';
+      else shown.forEach(g => {
+        body += '<p class="sum">' + g.uses.length + ' assignment' + (g.uses.length === 1 ? ' uses' : 's use') + ' it' + (g.ref ? ' (Group ID ' + esc(g.ref) + ')' : '') + '.</p>';
+        body += '<table><tr><th>ID</th><th>Assignment</th><th>Status</th></tr>' + g.uses.map(a => '<tr><td>' + esc(a.id) + '</td><td>' + asgLink(a) + '</td><td>' + esc(a.status) + '</td></tr>').join('') + '</table>';
+      });
+    } else {
+      body += '<p class="sum">' + shown.length + ' group' + (shown.length === 1 ? '' : 's') + ' used' + (u.noGroups ? ' · ' + u.noGroups + (u.noGroups === 1 ? ' assignment uses' : ' assignments use') + ' no group' : '') + '</p>';
+      body += '<table><tr><th>Group</th><th>Group ID</th><th>Assignments</th><th>Used by</th></tr>' + shown.map(g => '<tr><td>' + esc(g.title) + '</td><td>' + esc(g.ref) + '</td><td class="n">' + g.uses.length + '</td><td>' +
+        g.uses.map(a => (a.id ? esc(a.id) + ' ' : '') + asgLink(a) + (a.status && !/^active$/i.test(a.status) ? ' <span class="none">(' + esc(a.status) + ')</span>' : '')).join('<br>') + '</td></tr>').join('') + '</table>';
+    }
+    const css = 'body{font:14px/1.45 Arial,sans-serif;color:#161616;margin:24px;max-width:1100px}h1{font-size:22px}table{border-collapse:collapse;margin:8px 0;width:100%}' +
+      'td,th{border:1px solid #d0d0d0;padding:5px 8px;text-align:left;vertical-align:top}th{background:#f2f4f8}td.n{text-align:right}.sum{font-weight:600}.src{color:#525252}' +
+      '.none{color:#6f6f6f}.warn{background:#fff8e1;border-left:3px solid #f1c21b;padding:6px 10px}a{color:#0f62fe}';
+    return '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>' + (focus ? 'Where used: ' + esc(focus.title || focus.ref) : 'Group usage') + '</title><style>' + css + '</style></head><body>\n' + body + '\n</body></html>\n';
+  }
+
+  function usageSheets(u) {
+    const rows = [];
+    u.groups.forEach(g => g.uses.forEach(a => rows.push([g.title, g.ref, g.groupId, a.id, a.title, a.status, a.url, a.file])));
+    return [{ name: 'Group Usage', columns: ['Group', 'Group ID', 'Internal ID', 'Assignment ID', 'Assignment', 'Status', 'URL', 'From File'], rows }];
+  }
+
+  // focus: { groupId, ref, title } on a group's page; null for every group.
+  async function groupUsageDialog(focus) {
+    let picked;
+    try { picked = await pickJsonFiles(); } catch (e) { dialog('Could not use those files', [el('p', { textContent: e.message })], [{ text: 'Close' }]); return; }
+    const u = groupUsage(picked.files);
+    if (picked.bad.length) u.skipped.push(...picked.bad.map(n => n + ' (not valid JSON)'));
+    if (!u.files.length) {
+      dialog('Could not use those files', [el('p', { textContent: 'None of them is an assignment export. Save one with "Export assignment details" on Manage Learning Assignments (tick the assignments, or Select all on each page), then choose that JSON file here.' })], [{ text: 'Close' }]);
+      return;
+    }
+    const html = renderUsageHtml(u, focus);
+    const frame = el('iframe', { className: 'csod-la-frame', title: 'Group usage report' });
+    frame.setAttribute('sandbox', 'allow-same-origin allow-popups');
+    frame.srcdoc = html;
+    const base = (focus ? 'where used ' + (focus.ref || focus.title) : 'group usage') + ' ' + new Date().toISOString().slice(0, 10);
+    const safe = base.replace(/[\\/:*?"<>|]+/g, '').slice(0, 150);
+    const buttons = [{ text: 'Close', secondary: true }, { text: 'Save report', onClick: () => download(safe + '.html', html, 'text/html') }];
+    if (!focus) buttons.splice(1, 0, { text: 'Save as Excel', secondary: true, onClick: () => download(safe + '.xlsx', buildXlsxSheets(usageSheets(u), 'Group usage'), XLSX_MIME) });
+    dialog(focus ? 'Assignments Using This Group' : 'Group Usage', [frame], buttons, true);
+  }
+
   function download(name, text, type) {
     const a = el('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name });
     document.body.append(a);
@@ -1134,7 +1709,9 @@
   function saveFiles(file, fmt) {
     const stamp = new Date().toISOString().slice(0, 10);
     let base;
-    if (file.groups) {
+    if (file.groups && file.groups.length > 1) {
+      base = 'groups ' + file.groups.length;
+    } else if (file.groups) {
       const g = file.groups[0];
       const ref = (g.fields.find(f => f.label === 'Group ID') || {}).value;
       base = 'group ' + (ref || g.title || g.groupId);
@@ -1150,10 +1727,15 @@
       const files = [{ name: name + '.html', text: renderHtml(file) }].concat(splitHtml(file, safe));
       if (fmt.json) files.push({ name: name + '.json', text: json() });
       download(name + '.zip', zipFiles(files), 'application/zip');
+      if (fmt.xlsx) saveXlsx(file, name, 400);
       return;
     }
     if (fmt.html) download(name + '.html', file.groups ? renderGroupHtml(file) : renderHtml(file), 'text/html');
     if (fmt.json) setTimeout(() => download(name + '.json', json(), 'application/json'), fmt.html ? 400 : 0);
+    if (fmt.xlsx) saveXlsx(file, name, (fmt.html ? 400 : 0) + (fmt.json ? 400 : 0));
+  }
+  function saveXlsx(file, name, delay) {
+    setTimeout(() => download(name + '.xlsx', buildXlsx(file), XLSX_MIME), delay);
   }
 
   // One HTML file per assignment goes in a zip; one assignment, or a group, stays a single file.
@@ -1220,13 +1802,16 @@
     });
     frame.srcdoc = html.replace('<head>', '<head><base target="_blank">');
     const split = fmt.html && splits(file, fmt);
-    const what = split ? 'zip file' : fmt.html && fmt.json ? 'HTML and JSON' : fmt.html ? 'HTML' : 'JSON';
+    const kinds = [split ? 'zip file' : fmt.html ? 'HTML' : '', !split && fmt.json ? 'JSON' : '', fmt.xlsx ? 'Excel' : ''].filter(Boolean);
+    const what = kinds.length > 1 ? kinds.slice(0, -1).join(', ') + ' and ' + kinds[kinds.length - 1] : kinds[0];
     const n = file.groups ? 0 : file.assignments.length;
+    const gn = file.groups ? file.groups.length : 0;
     dialog('Preview', [
-      el('p', { textContent: (n ? (n === 1 ? 'The assignment' : 'The ' + n + ' assignments') : 'The group') +
-        ' as the HTML document shows ' + (n === 1 || !n ? 'it' : 'them') + '. Check it, then save.' +
+      el('p', { textContent: (n ? (n === 1 ? 'The assignment' : 'The ' + n + ' assignments') : gn > 1 ? 'The ' + gn + ' groups' : 'The group') +
+        ' as the HTML document shows ' + (n > 1 || gn > 1 ? 'them' : 'it') + '. Check it, then save.' +
         (split ? ' One zip file holds this document, each assignment as its own HTML file' + (fmt.json ? ', and the JSON file.' : '.') : '') +
-        (fmt.html ? '' : ' Only the JSON file will be saved, as you chose.') }),
+        (fmt.html ? '' : ' The HTML document will not be saved, as you chose.') +
+        (fmt.xlsx ? ' The Excel summary has ' + summarySheets(file).map(sh => sh.name + ' (' + sh.rows.length + ' row' + (sh.rows.length === 1 ? '' : 's') + ')').join(', ') + '.' : '') }),
       frame
     ], [
       { text: 'Close without saving', secondary: true },
@@ -1236,22 +1821,26 @@
 
   const FMT_KEY = 'csod-la-format';
   // count: number of assignments, or 0 for the group on the page.
-  function chooseFormat(count, onGo) {
-    let saved = { html: true, json: false, split: false };
+  // count: assignments (0 for groups). groupCount: how many groups, when exporting groups.
+  function chooseFormat(count, onGo, groupCount) {
+    let saved = { html: true, json: false, split: false, xlsx: false };
     try { saved = Object.assign(saved, JSON.parse(localStorage.getItem(FMT_KEY) || '{}')); } catch (e) { /* default */ }
     const html = el('input', { type: 'checkbox', checked: saved.html });
     const json = el('input', { type: 'checkbox', checked: saved.json });
+    const xlsx = el('input', { type: 'checkbox', checked: !!saved.xlsx });
     const split = el('input', { type: 'checkbox', checked: !!saved.split, disabled: !saved.html });
     html.addEventListener('change', () => { split.disabled = !html.checked; });
     const splitRow = count > 1 ? el('label', { style: 'padding-left:26px' }, split, el('span', {}, el('b', { textContent: 'One file per assignment, in a zip' }),
       el('small', { textContent: 'Saves one zip file with each assignment as its own HTML file, plus the whole document and the JSON file if ticked. The preview still shows them together.' }))) : null;
     const groups = el('input', { type: 'checkbox', checked: true });   // on every time
-    const intro = !count
-      ? 'Export this group\'s details and dynamic criteria. To read criteria with several values, the script opens each "View selected" list and closes it again. It changes nothing.'
+    const intro = !count && groupCount > 1
+      ? 'Export ' + groupCount + ' groups: their details, dynamic criteria and manually added or excluded members. The script reads them through the Groups API (or, for a group it cannot read that way, opens its page in the background). It changes nothing.'
+      : !count
+      ? 'Export this group\'s details, dynamic criteria and manually added or excluded members. The script reads them through the Groups API (or, if it cannot read the group that way, from the group\'s page). It changes nothing.'
       : (count === 1 ? 'Export this assignment. The script opens it' : 'Export ' + count + ' assignments. The script opens each one') +
         ' in the background and expands Setup, Options, Schedule, Users and Modification History to read them. It changes nothing.';
     const head = t => el('p', { style: 'margin:10px 0 0;font-weight:600', textContent: t });
-    dialog(count ? 'Export assignment details' : 'Export group criteria', [
+    dialog(count ? 'Export assignment details' : groupCount > 1 ? 'Export ' + groupCount + ' Groups' : 'Export Group', [
       el('p', { textContent: intro }),
       count ? head('Include') : null,
       count ? el('label', {}, groups, el('span', {}, el('b', { textContent: 'Group criteria' }),
@@ -1261,15 +1850,18 @@
       el('label', {}, html, el('span', {}, el('b', { textContent: 'HTML document' }), el('small', { textContent: count ? 'Readable, and prints with one assignment per page.' : 'Readable and printable.' }))),
       splitRow,
       el('label', {}, json, el('span', {}, el('b', { textContent: 'JSON file' }), el('small', { textContent: 'Every value, for comparing or processing.' }))),
+      el('label', {}, xlsx, el('span', {}, el('b', { textContent: 'Excel summary' }), el('small', { textContent: count
+        ? 'One row per assignment, plus sheets for training, user criteria and (with group criteria) groups, their criteria and members. For Excel, Power BI or a database.'
+        : 'Sheets for the group' + (groupCount > 1 ? 's' : '') + ', their criteria and their members. For Excel, Power BI or a database.' }))),
       el('p', { className: 'small', style: 'color:#525252;margin:6px 0 0', textContent: 'You see a preview before anything is saved.' }),
       count > 15 ? el('div', { className: 'csod-la-warn', textContent: 'Each assignment takes a few seconds. While it runs, you can skip an assignment that takes too long, or cancel.' }) : null
     ].filter(Boolean), [
       { text: 'Cancel', secondary: true },
       { text: 'Export', onClick: close => {
         // split is remembered even when this dialog doesn't show it (one assignment), and used only for several.
-        const fmt = { html: html.checked, json: json.checked, groups: groups.checked, split: splitRow ? split.checked : !!saved.split };
-        if (!fmt.html && !fmt.json) return;
-        localStorage.setItem(FMT_KEY, JSON.stringify({ html: fmt.html, json: fmt.json, split: fmt.split }));
+        const fmt = { html: html.checked, json: json.checked, xlsx: xlsx.checked, groups: groups.checked, split: splitRow ? split.checked : !!saved.split };
+        if (!fmt.html && !fmt.json && !fmt.xlsx) return;
+        localStorage.setItem(FMT_KEY, JSON.stringify({ html: fmt.html, json: fmt.json, xlsx: fmt.xlsx, split: fmt.split }));
         close();
         onGo(fmt);
       } }
@@ -1380,10 +1972,32 @@
     }
   }
 
-  function initList() {
+  // Where the bar goes: on its own line just above the list of assignments. Before the list
+  // has drawn, it waits under the page heading, never inside the search / Filter / Sort row
+  // (a flex row: a bar placed there pushes the search box down and stretches the sort list).
+  function listAnchor() {
     const first = document.querySelector('a[data-tag="at-manage-result-url"]');
-    const anchorTo = (first && first.closest('ul')) || tag(document, 'at-manage-sortoptions') || tag(document, 'at-manage-pagename');
-    if (!anchorTo || document.querySelector('.csod-la-bar')) { decorateRows(); return; }
+    const list = first && first.closest('ul');
+    if (list) return { node: list, final: true };
+    const name = tag(document, 'at-manage-pagename');
+    const head = name && (name.closest('.c-popover-container') || name.closest('.cr-flexcol-xs-12, .cr-flexcol-xs-fill') || name.parentElement);
+    return head ? { node: head.nextSibling || head, after: !head.nextSibling, final: false } : null;
+  }
+
+  function placeBar(bar) {
+    const at = listAnchor();
+    if (!at) return false;
+    if (at.final && bar.nextElementSibling === at.node) return true;
+    if (!at.final && bar.dataset.placed === 'head' && bar.isConnected) return true;
+    if (at.after) at.node.parentNode.appendChild(bar); else at.node.parentNode.insertBefore(bar, at.node);
+    bar.dataset.placed = at.final ? 'list' : 'head';
+    return true;
+  }
+
+  function initList() {
+    const existing = document.querySelector('.csod-la-bar');
+    if (existing) { placeBar(existing); decorateRows(); return; }
+    if (!listAnchor()) return;
     const exp = el('button', { type: 'button', className: 'csod-la-btn', textContent: 'Export assignment details' });
     const all = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Select all on this page' });
     const none = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Clear selection' });
@@ -1415,8 +2029,12 @@
       setSelection({});
       document.querySelectorAll('.csod-la-pick input').forEach(b => { b.checked = false; });
     });
-    const bar = el('div', { className: 'csod-la-bar' }, exp, all, none, countEl, statusEl, skipBtn, cancelBtn);
-    anchorTo.parentNode.insertBefore(bar, anchorTo);
+    const cmp = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Compare Exports' });
+    cmp.addEventListener('click', () => { if (!busy) compareDialog(); });
+    const use = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Group Usage' });
+    use.addEventListener('click', () => { if (!busy) groupUsageDialog(null); });
+    const bar = el('div', { className: 'csod-la-bar' }, exp, all, none, cmp, use, countEl, statusEl, skipBtn, cancelBtn);
+    placeBar(bar);
     refreshCount();
     decorateRows();
   }
@@ -1451,7 +2069,7 @@
     const h1 = viewGroupH1(document);
     if (!h1 || !groupTitleEl(document)) { if (old) old.remove(); return; }
     if (old) old.remove();
-    const exp = el('button', { type: 'button', className: 'csod-la-btn', textContent: 'Export group criteria' });
+    const exp = el('button', { type: 'button', className: 'csod-la-btn', textContent: 'Export Group' });
     statusEl = el('span', { className: 'csod-la-status' });
     cancelBtn = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Cancel' });
     cancelBtn.style.display = 'none';
@@ -1462,13 +2080,1148 @@
       chooseFormat(0, fmt => run(async (progress, stop) => {
         progress('Reading the group…');
         const ctx = { url: location.href, doc: () => document, close() {} };
-        const g = await readGroupIn(ctx, stop, part => progress('Reading ' + part + '…'));
+        const p = part => progress('Reading ' + part + '…');
+        const g = await readGroupBest(id, location.origin + '/ui/acl-admin-ui/app/groups/' + id, stop, p, () => readGroupIn(ctx, stop, p));
         previewFiles({ format: GROUP_FORMAT, version: FORMAT_VERSION, script: SCRIPT_VERSION, exportedAt: new Date().toISOString(), portal: location.hostname, groups: [g] }, fmt);
       }));
     });
-    const bar = el('div', { className: 'csod-la-bar' }, exp, statusEl, cancelBtn);
+    const where = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Find Assignments Where Used' });
+    where.title = 'Which assignments use this group, from assignment export files';
+    where.addEventListener('click', () => {
+      if (busy) return;
+      let ref = '', title = '';
+      try { const g = readGroup(document, location.href); ref = groupRef(g); title = g.title; } catch (e) { /* the page's own markers */ }
+      groupUsageDialog({ groupId: id, ref, title: title || clean((groupTitleEl(document) || {}).textContent) });
+    });
+    const bar = el('div', { className: 'csod-la-bar' }, exp, where, statusEl, cancelBtn);
     bar.dataset.gid = id;
     h1.parentNode.insertBefore(bar, h1.nextSibling);
+  }
+
+  // ----- Import: create a new group from a JSON export
+  //
+  // On Manage Groups, "Import Group(s)" picks a file exported by this script
+  // ("Export Group", or "Export assignment details" with group criteria)
+  // and saves it as a new draft group through the Groups API (see apiCreate).
+  // It never publishes.
+
+  const MANAGE_PATH = /^\/ui\/acl-admin-ui\/app(\/groups\/manage)?\/?$/i;
+
+  // Every group in a file this script saved: a group export, or the groups inside an assignment export.
+  function groupsInFile(obj) {
+    if (!obj || typeof obj !== 'object') throw new Error('The file is not a JSON export from this script.');
+    let list = [];
+    if (obj.format === GROUP_FORMAT && Array.isArray(obj.groups)) list = obj.groups;
+    else if (obj.format === FORMAT && Array.isArray(obj.assignments)) {
+      for (const a of obj.assignments) for (const it of groupItems(a)) if (it.group) list.push(it.group);
+    } else if (Array.isArray(obj.sections) && 'title' in obj) list = [obj];   // a single group object
+    else throw new Error('The file is not a group or assignment export from this script.');
+    const seen = new Set();
+    list = list.filter(g => {
+      const k = (g.groupId || '') + '|' + (g.title || '');
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return Array.isArray(g.sections);
+    });
+    if (!list.length) throw new Error('The file has no group criteria in it.' + (obj.format === FORMAT ? ' (It was exported with "Group criteria" turned off, or its assignments use no groups.)' : ''));
+    return list;
+  }
+
+  const fieldOf = (g, label) => ((g.fields || []).find(f => f.label === label) || {}).value || '';
+
+  function pickJsonFile() {
+    return new Promise((resolve, reject) => {
+      const inp = el('input', { type: 'file', accept: '.json,application/json' });
+      inp.className = 'csod-la-file';
+      inp.style.display = 'none';
+      inp.addEventListener('change', () => {
+        const f = inp.files && inp.files[0];
+        inp.remove();
+        if (!f) return;
+        const r = new FileReader();
+        r.onload = () => {
+          try { resolve({ name: f.name, data: JSON.parse(r.result) }); }
+          catch (e) { reject(new Error('"' + f.name + '" is not valid JSON.')); }
+        };
+        r.onerror = () => reject(new Error('Could not read "' + f.name + '".'));
+        r.readAsText(f);
+      });
+      document.body.append(inp);
+      inp.click();
+    });
+  }
+
+  // Is a Group ID already used in this portal? null when the search could not be run.
+  async function groupRefExists(ref) {
+    try {
+      const c = await groupApi(null);
+      const base = String(c.endpoints.cloud || '').replace(/\/?$/, '/') + 'core-group-ui-bff/v1/';
+      const q = new URLSearchParams({ Keyword: ref, IncludeInactive: 'true', PageNumber: '1', PageSize: '50' });
+      const res = await fetch(base + 'groups?' + q, { headers: { Authorization: 'Bearer ' + c.token, Accept: 'application/json' } });
+      if (!res.ok) return null;
+      const j = await res.json();
+      const d = j && (j.data || j);
+      const list = (d && (d.groups || d.items)) || (Array.isArray(d) ? d : []);
+      return list.some(x => clean(x.ref).toLowerCase() === clean(ref).toLowerCase());
+    } catch (e) { return null; }
+  }
+
+  // Choose the group (when the file holds several) and its new title and Group ID.
+  function importDialog(file, groups, onGo, onGoAll) {
+    if (groups.length > 1 && onGoAll) { importChoice(file, groups, onGo, onGoAll); return; }
+    const sel = el('select', { style: 'width:100%;padding:4px' });
+    groups.forEach((g, i) => sel.append(el('option', { value: String(i), textContent: (g.title || 'Untitled') + (fieldOf(g, 'Group ID') ? ' [' + fieldOf(g, 'Group ID') + ']' : '') })));
+    const title = el('input', { type: 'text', maxLength: 1000, style: 'width:100%;padding:4px' });
+    const ref = el('input', { type: 'text', maxLength: 100, style: 'width:100%;padding:4px' });
+    const summary = el('div', { className: 'small', style: 'color:#525252;margin-top:4px' });
+    const warn = el('div', { className: 'csod-la-warn', style: 'display:none' });
+    const fill = () => {
+      const g = groups[+sel.value];
+      title.value = g.title || '';
+      ref.value = ((fieldOf(g, 'Group ID') || g.title || '') + ' (copy)').slice(0, 100);
+      const n = g.sections.reduce((s, x) => s + x.criteria.length, 0);
+      const added = g.manuallyAdded ? g.manuallyAdded.members.length : 0;
+      const excluded = g.manuallyExcluded ? g.manuallyExcluded.members.length : 0;
+      summary.textContent = g.sections.length + ' section' + (g.sections.length === 1 ? '' : 's') + ', ' + n + ' criteri' + (n === 1 ? 'on' : 'a') +
+        (added ? ', ' + added + ' manually added' : '') + (excluded ? ', ' + excluded + ' manually excluded' : '') +
+        '. Active: ' + yesNo(g.active) + '. Freeze group processing: ' + yesNo(g.frozen) + '.';
+      warn.style.display = 'none';
+    };
+    sel.addEventListener('change', fill);
+    fill();
+    const row = (label, input) => el('label', { style: 'display:block' }, el('b', { textContent: label }), input);
+    let checking = false;
+    dialog('Create a group from JSON', [
+      el('p', { textContent: 'From "' + file.name + '". The script looks up the IDs of the criteria and their values, checks them against the file and shows the member count. Then you can save the group as a draft. It does not publish it.' }),
+      groups.length > 1 ? row('Group (' + groups.length + ' in this file)', sel) : null,
+      summary,
+      row('Title', title),
+      row('Group ID (must be unique in this portal)', ref),
+      warn
+    ].filter(Boolean), [
+      { text: 'Cancel', secondary: true },
+      { text: 'Continue', onClick: async close => {
+        if (checking) return;
+        const t = clean(title.value), r = clean(ref.value);
+        if (!t || !r) { warn.textContent = 'Enter a title and a Group ID.'; warn.style.display = ''; return; }
+        checking = true;
+        warn.textContent = 'Checking that the Group ID is free…';
+        warn.style.display = '';
+        const taken = await groupRefExists(r);
+        checking = false;
+        if (taken) {
+          warn.textContent = 'A group with the Group ID "' + r + '" already exists in this portal. Enter a different Group ID (for example "' + (r + ' (copy)').slice(0, 100) + '").';
+          return;
+        }
+        close();
+        onGo(groups[+sel.value], { title: t, ref: r, source: file.name, refChecked: taken === false });
+      } }
+    ]);
+  }
+
+  // "WTR (WTR)" -> name WTR, id WTR. Values read from a "View N selected" list keep their details.
+  function splitValue(v, detail) {
+    if (detail) return { name: detail.name || v, id: detail.id || '' };
+    const m = String(v).match(/^(.*\S)\s+\(([^()]+)\)$/);
+    return m ? { name: m[1], id: m[2] } : { name: String(v), id: '' };
+  }
+
+  // ---- creating the group through the Groups API
+  //
+  // From a recorded "Save as Draft" on Create Group. The page saves a group with
+  // one request, POST core-group-ui-bff/v1/drafts, after a member preview
+  // (POST previews, then GET previews/{id}/status). Each criterion in it is
+  //   { attribute: 'UserOu', subId: '524290', operator: 'OuHierarchyIs', values: ['2334'] }
+  // so the names in the export file are turned into IDs first:
+  //   GET attributes                  field name ("Global Practice") -> attribute + subId
+  //   GET operators                   "is" for that kind of field -> OuHierarchyIs
+  //   GET groups/{id}/criteria        the source group's criteria, with the IDs of their values
+  //   GET ouDetails?ouIds=...         the name of each of those IDs, checked against the file
+  // Nothing is saved unless every criterion and value matches. The group is saved
+  // as a draft, never published.
+
+  const API_CULTURE_ID = 1;          // what the page sent for the title (English)
+  const API_DEFAULT_PARENT_ID = 1;   // what the page sent with Parent left as it was
+
+  const lc = s => clean(s).toLowerCase();
+  const groupIdOf = g => clean(g.groupId) || ((clean(g.url).match(/\/groups\/(\d+)/) || [])[1] || '');
+  // The API's envelope is { status, data }; some lists wrap their data once more.
+  function unwrap(json) {
+    const d = json && typeof json === 'object' && 'data' in json ? json.data : json;
+    return d && typeof d === 'object' && !Array.isArray(d) && 'data' in d && Object.keys(d).length === 1 ? d.data : d;
+  }
+
+  function attributeIndex(attrs) {
+    const map = new Map();
+    (attrs || []).forEach(a => {
+      const k = lc(a.displayName);
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push({ attribute: a.name, subId: a.subId == null ? '' : String(a.subId), dataType: a.attributeDataType });
+    });
+    return map;
+  }
+  function operatorName(operators, dataType, display) {
+    const hit = ((operators || {})[dataType] || []).find(o => lc(o.displayName) === lc(display));
+    return hit ? hit.name : null;
+  }
+  const critSig = (attribute, subId, operator) => attribute + '|' + (subId == null ? '' : String(subId)) + '|' + operator;
+  const fileSections = g => g.sections.filter(s => !s.exclusion).slice().sort((a, b) => (+a.id || 0) - (+b.id || 0));
+
+  // Pair each criterion in the file with the source group's criterion of the same field and operator.
+  function matchApiCriteria(g, apiSets, attrs, operators) {
+    const index = attributeIndex(attrs);
+    const problems = [];
+    const pool = (apiSets || []).map(s => ({ items: (s.criteriaItems || []).slice(), used: false }));
+    const sets = fileSections(g).map((fs, si) => {
+      const wants = fs.criteria.map(c => {
+        const cands = index.get(lc(c.field)) || [];
+        if (!cands.length) { problems.push('Section ' + (si + 1) + ': there is no field called "' + c.field + '" in this portal.'); return null; }
+        const opts = cands.map(a => ({ a, op: operatorName(operators, a.dataType, c.operator) })).filter(x => x.op);
+        if (!opts.length) { problems.push('Section ' + (si + 1) + ': "' + c.operator + '" is not an operator for "' + c.field + '".'); return null; }
+        return { c, sigs: opts.map(x => critSig(x.a.attribute, x.a.subId, x.op)), dataType: opts[0].a.dataType };
+      });
+      let best = null, bestScore = -1;
+      pool.forEach(p => {
+        if (p.used) return;
+        const score = wants.filter(w => w && p.items.some(it => w.sigs.includes(critSig(it.attribute, it.subId, it.operator)))).length;
+        if (score > bestScore) { best = p; bestScore = score; }
+      });
+      if (best) best.used = true;
+      const free = best ? best.items.slice() : [];
+      const items = wants.map((w, ci) => {
+        if (!w) return null;
+        const n = w.c.valueCount || (w.c.values || []).length;
+        const same = free.filter(it => w.sigs.includes(critSig(it.attribute, it.subId, it.operator)));
+        const it = same.find(x => (x.values || []).length === n) || same[0];
+        if (!it) { problems.push('Section ' + (si + 1) + ': "' + w.c.field + ' ' + w.c.operator + '" is not in the source group (it may have changed since the export).'); return null; }
+        free.splice(free.indexOf(it), 1);
+        return { file: w.c, api: it, dataType: w.dataType, where: 'Section ' + (si + 1) + ', criterion ' + (ci + 1) };
+      });
+      if (best && free.length) problems.push('Section ' + (si + 1) + ': the source group has ' + free.length + ' more criteri' + (free.length === 1 ? 'on' : 'a') + ' here than the file.');
+      return { items };
+    });
+    const extra = pool.filter(p => !p.used).length;
+    if (extra) problems.push('The source group has ' + extra + ' more section' + (extra === 1 ? '' : 's') + ' than the file.');
+    return { sets, problems };
+  }
+
+  const isOuType = t => t === 'OuHierarchy' || t === 'Hierarchy';
+  function ouIdsToCheck(matched) {
+    const ids = new Set();
+    matched.sets.forEach(s => s.items.forEach(it => { if (it && isOuType(it.dataType)) (it.api.values || []).forEach(v => ids.add(String(v))); }));
+    return Array.from(ids);
+  }
+  function checkApiValues(matched, ous) {
+    const problems = [], unchecked = [];
+    matched.sets.forEach(s => s.items.forEach(it => {
+      if (!it) return;
+      const c = it.file;
+      const want = (c.values || []).map((v, i) => splitValue(v, c.valueDetails && c.valueDetails[i]));
+      const n = c.valueCount || want.length;
+      const got = (it.api.values || []).map(String);
+      const label = it.where + ' (' + c.field + ' ' + c.operator + ')';
+      if (got.length !== n) { problems.push(label + ': the source group has ' + got.length + ' value' + (got.length === 1 ? '' : 's') + ', the file ' + n + '.'); return; }
+      if (!isOuType(it.dataType)) { unchecked.push(label + ': its values are copied from the source group without checking them.'); return; }
+      const names = got.map(id => ous.get(id));
+      if (names.some(x => !x)) { problems.push(label + ': could not look up ' + got.filter(id => !ous.get(id)).join(', ') + '.'); return; }
+      const missing = want.filter(w => !names.some(x => lc(x.name) === lc(w.name) || (w.id && lc(x.ref) === lc(w.id))));
+      if (missing.length) problems.push(label + ': ' + missing.map(m => '"' + m.name + '"').join(', ') + ' not among the source group\'s values (' + names.map(x => x.name).join(', ') + ').');
+    }));
+    return { problems, unchecked };
+  }
+
+  // criteriaSubConditionsDelta, as the Create Group page builds it.
+  function buildDelta(matched) {
+    let next = -1;
+    return matched.sets.map((s, si) => ({
+      criteriaSetId: si, logicalOperator: 'AND', action: 'Add',
+      criteriaItemsDelta: s.items.map(it => ({
+        id: next--, attribute: it.api.attribute, operator: it.api.operator,
+        values: (it.api.values || []).map(String),
+        subId: it.api.subId == null ? undefined : String(it.api.subId), action: 'Add'
+      }))
+    }));
+  }
+  // m: { included: [userId], excluded: [userId] } (numbers, as the page sends them)
+  function buildPreviewBody(delta, excludeAbsent, m) {
+    return {
+      criteriaSubConditionsDelta: delta,
+      includedMembersAdded: ((m && m.included) || []).slice(), includedMembersDeleted: [],
+      excludedMembersAdded: ((m && m.excluded) || []).slice(), excludedMembersDeleted: [],
+      excludeAbsentMembers: !!excludeAbsent
+    };
+  }
+  function buildDraftBody(o, delta, previewId) {
+    const body = {
+      localizedTitles: [{ cultureId: API_CULTURE_ID, value: o.title }],
+      localizedDescriptions: o.description ? [{ cultureId: API_CULTURE_ID, value: o.description }] : [],
+      ref: o.ref, active: o.active !== false, isFrozen: !!o.frozen, parentGroupId: o.parentGroupId || API_DEFAULT_PARENT_ID,
+      allowReconcile: false, sourceComponent: 'GroupsAdminUI',
+      includedMembersAdded: (o.included || []).slice(), includedMembersDeleted: [],
+      criteria: { logicalOperator: 'OR', criteriaSubConditionsDelta: delta },
+      customFields: [], excludedMembersAdded: (o.excluded || []).slice(), excludedMembersDeleted: [],
+      excludeAbsentMembers: !!o.excludeAbsent, isExcludeAbsentMembersToggleUpdated: true, isFrozenOrActiveUpdated: true
+    };
+    if (o.ownerId) body.ownerId = o.ownerId;
+    if (previewId) body.previewId = previewId;
+    return body;
+  }
+
+  async function groupsCall(method, path, body) {
+    const c = await groupApi(null);
+    const base = String(c.endpoints.cloud || '').replace(/\/?$/, '/') + 'core-group-ui-bff/v1/';
+    const init = { method, headers: { Authorization: 'Bearer ' + c.token, Accept: 'application/json' } };
+    if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
+    const res = await fetch(base + path, init);
+    const text = await res.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch (e) { /* not JSON */ }
+    if (!res.ok || (json && json.status && json.status !== 'Success')) {
+      if (res.status === 401) throw new Error('Your Cornerstone session has expired. Reload the page and try again.');
+      const msg = json && (json.message || json.title || (json.errors && JSON.stringify(json.errors)) || (json.error && JSON.stringify(json.error)));
+      throw new Error(method + ' ' + path.split('?')[0] + ' answered ' + res.status + (msg ? ': ' + msg : text ? ': ' + text.slice(0, 300) : ''));
+    }
+    return unwrap(json);
+  }
+
+  async function ouNames(ids) {
+    const map = new Map();
+    for (let i = 0; i < ids.length; i += 50) {
+      const q = ids.slice(i, i + 50).map(id => 'ouIds=' + encodeURIComponent(id)).join('&');
+      (await groupsCall('GET', 'ouDetails?' + q) || []).forEach(o => map.set(String(o.id), { name: o.name, ref: o.ref }));
+    }
+    return map;
+  }
+
+  // Is the Group ID used by a group or a draft? '' when free.
+  async function refUsedBy(ref) {
+    const q = 'Keyword=' + encodeURIComponent(ref) + '&PageNumber=1&PageSize=50';
+    const gr = await groupsCall('GET', 'groups?IncludeInactive=true&' + q);
+    const gl = (gr && (gr.groups || gr.items)) || (Array.isArray(gr) ? gr : []);
+    if (gl.some(x => lc(x.ref) === lc(ref))) return 'a group';
+    const dr = await groupsCall('GET', 'drafts?SortBy=title&SortOrder=Ascending&' + q);
+    if (((dr && dr.drafts) || []).some(x => lc(x.draftRef) === lc(ref))) return 'a draft';
+    return '';
+  }
+
+  async function previewMembers(delta, excludeAbsent, say, members) {
+    const p = await groupsCall('POST', 'previews', buildPreviewBody(delta, excludeAbsent, members));
+    const id = p && p.previewId;
+    if (!id) throw new Error('The member preview did not return an ID.');
+    for (const end = Date.now() + 90000; ;) {
+      const s = await groupsCall('GET', 'previews/' + encodeURIComponent(id) + '/status');
+      if (s && s.status === 'Completed') return { previewId: id, userCount: s.userCount };
+      if (s && /fail|error/i.test(s.status)) throw new Error('The member preview failed (' + s.status + ').');
+      if (Date.now() > end) return { previewId: id, userCount: null };
+      say('Counting members… (' + ((s && s.status) || 'waiting') + ')');
+      await sleep(1000);
+    }
+  }
+
+  // ---- people: POST userDetails { userIds } -> firstName, lastName, userName, ref, managerId;
+  // POST users/search { searchText, intent, pageNumber, pageSize } -> results[].userDetailed.
+  const personName = u => clean(u.lastName) + ', ' + clean(u.firstName);
+  const lastNameOf = name => clean(String(name || '').split(',')[0].replace(/\([^)]*\)/g, ''));
+
+  async function userDetails(ids) {
+    const map = new Map();
+    const list = Array.from(new Set(ids.map(Number).filter(n => !isNaN(n))));
+    for (let i = 0; i < list.length; i += 100) {
+      (await groupsCall('POST', 'userDetails', { userIds: list.slice(i, i + 100) }) || []).forEach(u => map.set(String(u.userId), u));
+    }
+    return map;
+  }
+
+  async function searchUsers(text) {
+    const d = await groupsCall('POST', 'users/search', { searchText: text, intent: 'GroupAdminManageGroupMembership', pageNumber: 1, pageSize: 50 });
+    const r = d && (d.data || d);
+    return ((r && r.results) || []).map(x => x.userDetailed || {}).map(u => ({
+      userId: +u.userId, userName: u.userName || '', ref: u.userRef || '', name: clean(u.nameLast) + ', ' + clean(u.nameFirst)
+    }));
+  }
+
+  // Does the person in the file describe this user? User name first, then the ID shown on the card, then the name.
+  function samePerson(p, u) {
+    if (p.userName) return lc(p.userName) === lc(u.userName);
+    if (p.id) return lc(p.id) === lc(u.ref);
+    return lc(p.name) === lc(personName(u));
+  }
+
+  // Manually added or excluded members of the file -> user IDs in this portal, each checked by name.
+  async function resolvePeople(list, label) {
+    const ids = [], problems = [];
+    const people = (list && list.members) || [];
+    if (list && list.count != null && people.length < list.count) problems.push(label + ': the file lists ' + people.length + ' of ' + list.count + '.');
+    const wanted = [];
+    for (const p of people) {
+      let id = p.api && p.api.userId ? +p.api.userId : null;
+      if (!id) {
+        const text = p.userName || lastNameOf(p.name);
+        const hits = text ? (await searchUsers(text)).filter(u => p.userName ? lc(u.userName) === lc(p.userName) : p.id ? lc(u.ref) === lc(p.id) : lc(u.name) === lc(p.name)) : [];
+        if (hits.length !== 1) { problems.push(label + ': ' + (hits.length ? 'more than one person matches' : 'could not find') + ' "' + (p.name || p.userName) + '".'); continue; }
+        id = hits[0].userId;
+      }
+      wanted.push({ p, id });
+    }
+    const users = await userDetails(wanted.map(w => w.id));
+    for (const { p, id } of wanted) {
+      const u = users.get(String(id));
+      if (!u) { problems.push(label + ': user ' + id + ' ("' + p.name + '") does not exist here.'); continue; }
+      if (!samePerson(p, u)) { problems.push(label + ': user ' + id + ' is ' + personName(u) + ' (' + u.userName + '), not "' + (p.name || p.userName) + '".'); continue; }
+      ids.push(+id);
+    }
+    return { ids, problems };
+  }
+
+  // Owner: optional. Returns { id, note }.
+  async function resolveOwner(g) {
+    const owner = fieldOf(g, 'Owner');
+    if (!owner) return { id: null, note: '' };
+    const known = g.api && g.api.ownerId;
+    if (known) {
+      const u = (await userDetails([known])).get(String(known));
+      if (u && lc(personName(u)) === lc(owner)) return { id: +known, note: '' };
+    }
+    const hits = (await searchUsers(lastNameOf(owner))).filter(u => lc(u.name) === lc(owner));
+    if (hits.length === 1) return { id: hits[0].userId, note: '' };
+    return { id: null, note: 'Owner not set: ' + (hits.length ? 'more than one person' : 'nobody') + ' here is called "' + owner + '". Set it in the draft.' };
+  }
+
+  // Parent: optional. Returns { id, title, note }.
+  async function resolveParent(g) {
+    const parent = fieldOf(g, 'Parent');
+    if (!parent) return { id: API_DEFAULT_PARENT_ID, title: '', note: '' };
+    const settings = await groupsCall('GET', 'groupadminsettings/groupbuilder').catch(() => null);
+    const defaultTitle = settings && settings.defaultParentGroupTitle;
+    if (defaultTitle && lc(defaultTitle) === lc(parent)) return { id: API_DEFAULT_PARENT_ID, title: defaultTitle, note: '' };
+    const known = g.api && g.api.parentGroupId;
+    if (known && +known !== API_DEFAULT_PARENT_ID) {
+      const d = await groupsCall('GET', 'groups/' + encodeURIComponent(known)).catch(() => null);
+      if (d && d.groupDetail && lc(firstValue(d.groupDetail.localizedTitles)) === lc(parent)) return { id: +known, title: parent, note: '' };
+    }
+    const gr = await groupsCall('GET', 'groups?IncludeInactive=true&Keyword=' + encodeURIComponent(parent) + '&PageNumber=1&PageSize=50');
+    const hits = ((gr && gr.groups) || []).filter(x => lc(x.title) === lc(parent));
+    if (hits.length === 1) return { id: +hits[0].groupId, title: parent, note: '' };
+    return { id: API_DEFAULT_PARENT_ID, title: defaultTitle || '', note: 'Parent left at the default' + (defaultTitle ? ' ("' + defaultTitle + '")' : '') + ': ' + (hits.length ? 'more than one group' : 'no group') + ' here is called "' + parent + '". Change it in the draft.' };
+  }
+
+  // Check everything, show the result, and save the draft when you click Save as draft.
+  // Every check for one group, and everything the draft needs. Nothing is saved.
+  // Returns { stop, problems, unchecked, notes, criteria, who, countText, userCount, ready }:
+  // stop is a reason when the group cannot be imported at all; ready is null unless it can be saved.
+  async function prepareImport(g, names, say, opts) {
+    const r = { stop: '', problems: [], unchecked: [], notes: [], criteria: [], who: [], countText: '', userCount: null, ready: null };
+    const sourceId = groupIdOf(g);
+    // Files from 1.9.0 on carry Cornerstone's IDs for each criterion: use them, and check the names below.
+    const crits = fileSections(g).reduce((all, s) => all.concat(s.criteria), []);
+    const fileSets = crits.length && crits.every(c => c.api && c.api.attribute && c.api.operator && Array.isArray(c.api.values))
+      ? fileSections(g).map((s, si) => ({ criteriaSetId: si, criteriaItems: s.criteria.map(c => ({ attribute: c.api.attribute, subId: c.api.subId, operator: c.api.operator, values: c.api.values.map(String) })) }))
+      : null;
+    if (!sourceId && !fileSets) { r.stop = 'The file does not say which group it came from, so the IDs of its values cannot be looked up.'; return r; }
+    if (g.sections.some(s => s.exclusion)) { r.stop = 'This group has dynamic excluded-member criteria, which the script does not create through the API yet.'; return r; }
+    say('Checking the Group ID…');
+    const used = await refUsedBy(names.ref);
+    if (used) { r.stop = 'The Group ID "' + names.ref + '" is already used by ' + used + '.'; return r; }
+    say('Reading fields and operators…');
+    const [attrs, operators] = (opts && opts.meta) || await Promise.all([groupsCall('GET', 'attributes'), groupsCall('GET', 'operators')]);
+    let apiSets = fileSets;
+    if (!apiSets) try {
+      say('Reading the criteria of the source group (' + sourceId + ')…');
+      const d = await groupsCall('GET', 'groups/' + encodeURIComponent(sourceId) + '/criteria');
+      apiSets = d && d.criteriaSubConditions;
+      if (!Array.isArray(apiSets)) throw new Error('its criteria came back in a form the script does not know');
+    } catch (e) {
+      r.stop = 'Could not read the criteria of the source group ' + sourceId + ' (' + e.message + '). The IDs of the values come from that group, so it must exist in this portal.';
+      return r;
+    }
+    const matched = matchApiCriteria(g, apiSets, attrs, operators);
+    if (fileSets && g.portal && g.portal !== location.hostname) r.notes.push('The file came from ' + g.portal + '. Its value IDs are checked by name against this portal.');
+    say('Checking the values…');
+    const vals = checkApiValues(matched, await ouNames(ouIdsToCheck(matched)));
+    r.problems.push(...matched.problems, ...vals.problems);
+    r.unchecked = vals.unchecked;
+    r.criteria = matched.sets.map((s, si) => 'Section ' + (si + 1) + ': ' + s.items.filter(Boolean).map(it => it.file.field + ' ' + it.file.operator + ' (' + (it.api.values || []).length + ')').join(' AND '));
+    say('Checking members, owner and parent…');
+    const added = await resolvePeople(g.manuallyAdded, 'Manually added');
+    const excludedP = await resolvePeople(g.manuallyExcluded, 'Manually excluded');
+    r.problems.push(...added.problems, ...excludedP.problems);
+    const owner = await resolveOwner(g);
+    const parent = await resolveParent(g);
+    if (added.ids.length) r.who.push('Manually added: ' + added.ids.length + ' (' + g.manuallyAdded.members.map(p => p.name).join('; ') + ')');
+    if (excludedP.ids.length) r.who.push('Manually excluded: ' + excludedP.ids.length + ' (' + g.manuallyExcluded.members.map(p => p.name).join('; ') + ')');
+    r.who.push('Exclude absent members: ' + (g.excludeAbsentMembers ? 'Yes' : 'No'));
+    if (owner.id) r.who.push('Owner: ' + fieldOf(g, 'Owner'));
+    if (parent.title) r.who.push('Parent: ' + parent.title);
+    r.notes.push(fileSets ? 'The IDs of the values come from the file (checked by name in this portal).' : 'The IDs of the values come from the source group ' + sourceId + '.');
+    if (owner.note) r.notes.push(owner.note);
+    if (parent.note) r.notes.push(parent.note);
+    if (g.description) r.notes.push('The description is sent as plain text: check it in the draft.');
+    if (r.problems.length) return r;
+    const delta = buildDelta(matched);
+    const members = { included: added.ids, excluded: excludedP.ids };
+    say('Counting members…');
+    const pv = await previewMembers(delta, g.excludeAbsentMembers, say, members);
+    const was = g.members ? ' The source group had ' + g.members.toLowerCase() + ' when exported' + (g.lastProcessed ? ' (processed ' + g.lastProcessed + ')' : '') + '.' : '';
+    r.userCount = pv.userCount;
+    r.countText = (pv.userCount == null ? 'The member count is still being worked out.' : 'The new group would have ' + pv.userCount + ' member' + (pv.userCount === 1 ? '' : 's') + '.') + was;
+    r.ready = { delta, previewId: pv.previewId, members, ownerId: owner.id, parentGroupId: parent.id };
+    return r;
+  }
+
+  function saveImported(g, names, ready) {
+    return groupsCall('POST', 'drafts', buildDraftBody({ title: names.title, ref: names.ref, description: g.description, active: g.active, frozen: g.frozen, excludeAbsent: g.excludeAbsentMembers,
+      ownerId: ready.ownerId, parentGroupId: ready.parentGroupId, included: ready.members.included, excluded: ready.members.excluded }, ready.delta, ready.previewId));
+  }
+
+  const listInto = (out, heading, items, cls) => {
+    if (!items.length) return;
+    out.append(el('p', { className: 'csod-la-ph', textContent: heading }),
+      el('ul', { className: 'csod-la-todo' }, ...items.map(t => el('li', { className: cls || '', textContent: t }))));
+  };
+
+  async function apiCreate(g, names) {
+    const status = el('p', { className: 'csod-la-status' });
+    status.setAttribute('aria-live', 'polite');
+    const out = el('div', {});
+    dialog('Create "' + names.title + '"', [status, out], [
+      { text: 'Cancel', secondary: true },
+      { text: 'Save as draft', onClick: () => { if (ready && !saveBtn.disabled) save(); } }
+    ]);
+    const [cancelBtn2, saveBtn] = Array.from(document.querySelectorAll('.csod-la-dlg')).pop().querySelectorAll('.csod-la-foot button');
+    saveBtn.disabled = true;
+    const say = t => { status.textContent = t; };
+    let ready = null;
+    try {
+      const r = await prepareImport(g, names, say);
+      if (r.stop) { say(r.stop + ' Nothing was saved.'); return; }
+      listInto(out, 'Criteria', r.criteria);
+      listInto(out, 'Not checked', r.unchecked, 'csod-la-mark warn');
+      listInto(out, 'Members and settings', r.who);
+      listInto(out, 'Fix these first', r.problems, 'csod-la-mark bad');
+      listInto(out, 'Notes', r.notes);
+      if (!r.ready) { say('Nothing was saved.'); return; }
+      say(r.countText);
+      ready = r.ready;
+      saveBtn.disabled = false;
+    } catch (e) {
+      say('Stopped: ' + (e.message || e) + ' Nothing was saved.');
+    }
+    async function save() {
+      saveBtn.disabled = true; cancelBtn2.disabled = true;
+      say('Saving the draft…');
+      try {
+        const res = await saveImported(g, names, ready);
+        out.replaceChildren(
+          el('p', { textContent: 'Saved the draft "' + names.title + '"' + (res && res.draftId ? ' (draft ' + res.draftId + ')' : '') + '. It is not published.' }),
+          el('p', { textContent: 'Find it among the drafts in Manage Groups (search for "' + names.ref + '"), check it, then publish it there.' }));
+        say('');
+        saveBtn.style.display = 'none';
+        cancelBtn2.textContent = 'Close';
+      } catch (e) {
+        say('Not saved: ' + (e.message || e));
+        saveBtn.disabled = false;
+      }
+      cancelBtn2.disabled = false;
+    }
+  }
+
+  // Several groups: check them all, then save every one that passed, as drafts.
+  // items: [{ g, names: { title, ref } }]
+  async function apiCreateAll(items) {
+    const status = el('p', { className: 'csod-la-status' });
+    status.setAttribute('aria-live', 'polite');
+    const rows = el('div', { className: 'csod-la-picklist' });
+    const stop = { cancelled: false };
+    let checking = true, saving = false;
+    dialog('Import ' + items.length + ' groups', [status, rows], [
+      { text: 'Cancel', secondary: true, onClick: close => { if (checking || saving) { stop.cancelled = true; say(saving ? 'Stopping after the draft being saved…' : 'Stopping…'); return; } close(); } },
+      { text: 'Save drafts', onClick: () => { if (!checking && !saving && !saveBtn.disabled) saveAll(); } }
+    ], true);
+    const [cancelBtn2, saveBtn] = Array.from(document.querySelectorAll('.csod-la-dlg')).pop().querySelectorAll('.csod-la-foot button');
+    saveBtn.disabled = true;
+    const say = t => { status.textContent = t; };
+    const view = items.map(it => {
+      const mark = el('span', { className: 'csod-la-mark none', textContent: 'waiting' });
+      const detail = el('div', { className: 'csod-la-detail' });
+      const box = el('details', {}, el('summary', {}, el('b', { textContent: it.names.title }), el('small', { textContent: ' Group ID: ' + it.names.ref + ' ' }), mark), detail);
+      rows.append(box);
+      return { it, mark, detail, box, result: null, saved: false };
+    });
+    const setMark = (v, text, cls) => { v.mark.textContent = text; v.mark.className = 'csod-la-mark ' + cls; };
+    let meta = null;
+    try {
+      say('Reading fields and operators…');
+      meta = await Promise.all([groupsCall('GET', 'attributes'), groupsCall('GET', 'operators')]);
+    } catch (e) {
+      checking = false;
+      say('Stopped: ' + (e.message || e) + ' Nothing was saved.');
+      cancelBtn2.textContent = 'Close';
+      return;
+    }
+    for (let i = 0; i < view.length; i++) {
+      const v = view[i];
+      if (stop.cancelled) { setMark(v, 'not checked', 'none'); continue; }
+      setMark(v, 'checking…', 'none');
+      try {
+        const r = await prepareImport(v.it.g, v.it.names, t => say('Group ' + (i + 1) + ' of ' + view.length + ': ' + v.it.names.title + ' · ' + t), { meta });
+        v.result = r;
+        if (r.stop) { setMark(v, '✗ ' + r.stop, 'bad'); }
+        else if (!r.ready) { setMark(v, '✗ ' + r.problems.length + ' problem' + (r.problems.length === 1 ? '' : 's') + ': open for details', 'bad'); v.box.open = true; }
+        else setMark(v, '✓ ready' + (r.userCount != null ? ', ' + r.userCount + ' member' + (r.userCount === 1 ? '' : 's') : ''), 'ok');
+        if (!r.stop) {
+          listInto(v.detail, 'Fix these first', r.problems, 'csod-la-mark bad');
+          listInto(v.detail, 'Criteria', r.criteria);
+          listInto(v.detail, 'Members and settings', r.who);
+          listInto(v.detail, 'Not checked', r.unchecked, 'csod-la-mark warn');
+          listInto(v.detail, 'Notes', r.notes);
+          if (r.countText) v.detail.prepend(el('p', { textContent: r.countText }));
+        }
+      } catch (e) {
+        setMark(v, '✗ ' + (e.message || e), 'bad');
+      }
+    }
+    checking = false;
+    const ok = view.filter(v => v.result && v.result.ready);
+    const bad = view.length - ok.length;
+    if (!ok.length) {
+      say((stop.cancelled ? 'Stopped. ' : '') + 'None of the groups can be imported. Nothing was saved.');
+      cancelBtn2.textContent = 'Close';
+      return;
+    }
+    say((stop.cancelled ? 'Stopped while checking. ' : '') + ok.length + ' of ' + view.length + ' group' + (view.length === 1 ? '' : 's') + ' can be saved as drafts' +
+      (bad ? '; ' + bad + ' cannot (marked ✗) and will be skipped' : '') + '. Nothing has been saved yet.');
+    saveBtn.textContent = 'Save ' + ok.length + ' draft' + (ok.length === 1 ? '' : 's');
+    saveBtn.disabled = false;
+    stop.cancelled = false;
+
+    async function saveAll() {
+      saving = true;
+      saveBtn.disabled = true;
+      let done = 0, failed = 0;
+      for (const v of ok) {
+        if (v.saved) continue;
+        if (stop.cancelled) break;
+        say('Saving ' + (done + failed + 1) + ' of ' + ok.length + ': ' + v.it.names.title + '…');
+        try {
+          const res = await saveImported(v.it.g, v.it.names, v.result.ready);
+          v.saved = true; done++;
+          setMark(v, '✓ saved as draft' + (res && res.draftId ? ' ' + res.draftId : ''), 'ok');
+        } catch (e) {
+          failed++;
+          setMark(v, '✗ not saved: ' + (e.message || e), 'bad');
+        }
+      }
+      saving = false;
+      const left = ok.filter(v => !v.saved).length;
+      say('Saved ' + done + ' draft' + (done === 1 ? '' : 's') + (failed ? ', ' + failed + ' failed' : '') + (stop.cancelled && left ? ', stopped with ' + left + ' not saved' : '') +
+        '. They are not published: find them among the drafts in Manage Groups, check them, then publish them there.');
+      stop.cancelled = false;
+      if (left) { saveBtn.textContent = 'Try the ' + left + ' again'; saveBtn.disabled = false; }
+      else saveBtn.style.display = 'none';
+      cancelBtn2.textContent = 'Close';
+    }
+  }
+
+
+  // ----- Reading a group through the Groups API
+  //
+  // From a recorded visit to a published group's page (and its Edit page). The page reads:
+  //   GET groups/{id}                          title, Group ID, description, parent, owner, creator, member count
+  //   GET groups/{id}/criteria                 the sections and criteria, with IDs
+  //   GET groups/{id}/includedmembers/paged    manually added members
+  //   GET groups/{id}/excludedusers/paged      manually excluded members, Exclude absent members
+  //   GET attributes, GET operators            the names of fields and operators
+  //   GET ouDetails?ouIds=...                  the names of the values
+  //   GET groupadminsettings/members           the limit of dynamic criteria (the "of 50")
+  // The result has the same shape as reading the page, plus the IDs Cornerstone uses
+  // (c.api, s.criteriaSetId), so an import can use them directly.
+  //
+  // Only what the recording showed is read this way. A group with criteria other than
+  // organizational units, with manually added or excluded members, or with anything
+  // the script does not recognise is read from the page instead (readGroupAt falls back).
+
+  class ApiReadUnsupported extends Error {}
+
+  // Dates come without a time zone and are UTC: show them as the page does.
+  function apiDate(s) {
+    if (!s) return '';
+    const d = new Date(/(Z|[+-]\d\d:?\d\d)$/.test(s) ? s : s + 'Z');
+    return isNaN(d) ? String(s) : d.toLocaleString('en-US');
+  }
+  const htmlText = s => {
+    if (!s || !/[<&]/.test(s)) return clean(s);
+    return clean(new DOMParser().parseFromString(String(s), 'text/html').body.textContent);
+  };
+  const firstValue = list => clean(((list || [])[0] || {}).value);
+
+  let apiMeta = null;   // fields, operators and the criteria limit: read once per page
+  function groupApiMeta() {
+    if (!apiMeta) {
+      apiMeta = Promise.all([
+        groupsCall('GET', 'attributes'),
+        groupsCall('GET', 'operators'),
+        groupsCall('GET', 'groupadminsettings/members').catch(() => null)
+      ]).then(([attrs, operators, settings]) => ({ attrs: attrs || [], operators: operators || {}, limit: settings && settings.ouGroupCriteriaLimit }));
+      apiMeta.catch(() => { apiMeta = null; });
+    }
+    return apiMeta;
+  }
+
+  // Turn the API's answers into the export's group object. Pure: tested on the recorded answers.
+  // users: Map userId -> userDetails, for the members and their managers.
+  function groupFromApi(id, url, detailData, criteriaData, included, excluded, meta, ous, users) {
+    const d = detailData && detailData.groupDetail;
+    if (!d) throw new ApiReadUnsupported('the group details came back in a form the script does not know');
+    if ((detailData.customFields || []).length) throw new ApiReadUnsupported('the group has custom fields');
+    const sets = criteriaData && criteriaData.criteriaSubConditions;
+    if (!Array.isArray(sets)) throw new ApiReadUnsupported('the criteria came back in a form the script does not know');
+    if (Object.keys(criteriaData).some(k => k !== 'criteriaSubConditions')) throw new ApiReadUnsupported('the criteria include parts the script does not know');
+    if (!included || typeof included.totalRecords !== 'number' || !Array.isArray(included.includedMembers)) throw new ApiReadUnsupported('the manually added members came back in a form the script does not know');
+    if (!excluded || typeof excluded.totalCount !== 'number' || !Array.isArray(excluded.excludedMembers)) throw new ApiReadUnsupported('the manually excluded members came back in a form the script does not know');
+    const setKeys = ['criteriaSetId', 'criteriaItems'], itemKeys = ['criteriaId', 'attribute', 'operator', 'values', 'subId', 'isAvailable'];
+    if (sets.some(st => Object.keys(st).some(k => !setKeys.includes(k)) || (st.criteriaItems || []).some(it => Object.keys(it).some(k => !itemKeys.includes(k))))) {
+      throw new ApiReadUnsupported('the criteria include settings the script does not know');
+    }
+    users = users || new Map();
+
+    const attrOf = (name, subId) => meta.attrs.find(a => a.name === name && String(a.subId == null ? '' : a.subId) === String(subId == null ? '' : subId));
+    const opOf = (type, name) => ((meta.operators || {})[type] || []).find(o => o.name === name);
+
+    const g = {
+      title: firstValue(d.localizedTitles), groupId: String(d.groupId || id), url,
+      active: d.active !== false, frozen: !!d.isFrozen,
+      description: htmlText(firstValue(d.localizedDescriptions)),
+      fields: [], members: '', lastProcessed: apiDate(d.lastProcessedDate), criteriaCount: '',
+      sections: [], excludeAbsentMembers: !!excluded.excludeAbsentMembers, notes: [], warnings: [], readFrom: 'api'
+    };
+    const field = (label, value) => { if (clean(value)) g.fields.push({ label, value: clean(value) }); };
+    field('Group ID', d.ref);
+    field('Parent', firstValue(d.parentGroupLocalizedTitles));
+    field('Owner', d.owner);
+    field('Creator', d.createdBy);
+    field('Created', apiDate(d.createdDate));
+    if (d.memberCount != null) g.members = d.memberCount + ' Member' + (d.memberCount === 1 ? '' : 's');
+    g.api = { ownerId: d.ownerId || null, parentGroupId: d.parentGroupId || null };
+
+    let total = 0;
+    // Numbered oldest first, as the page does (set IDs can start at 1, or have gaps);
+    // listed newest first ("Section 4" at the top), as the page shows them.
+    const rank = new Map(sets.slice().sort((a, b) => a.criteriaSetId - b.criteriaSetId).map((st, i) => [st, i]));
+    sets.slice().sort((a, b) => b.criteriaSetId - a.criteriaSetId).forEach(set => {
+      const items = set.criteriaItems || [];
+      const s = { title: 'Section ' + (rank.get(set) + 1), id: String(set.criteriaSetId), criteriaSetId: set.criteriaSetId, criteria: [] };
+      items.forEach((it, i) => {
+        const a = attrOf(it.attribute, it.subId);
+        if (!a) throw new ApiReadUnsupported('a criterion uses a field the script cannot name (' + it.attribute + ' ' + (it.subId == null ? '' : it.subId) + ')');
+        if (a.attributeDataType !== 'OuHierarchy') throw new ApiReadUnsupported('"' + a.displayName + '" is not an organizational-unit field');
+        if (it.isAvailable === false) throw new ApiReadUnsupported('"' + a.displayName + '" is marked unavailable');
+        const op = opOf(a.attributeDataType, it.operator);
+        if (!op) throw new ApiReadUnsupported('the operator ' + it.operator + ' is not known');
+        const ids = (it.values || []).map(String);
+        const named = ids.map(v => ous.get(v));
+        if (named.some(x => !x)) throw new ApiReadUnsupported('some values of "' + a.displayName + '" could not be named');
+        const c = { id: String(it.criteriaId), field: a.displayName, operator: op.displayName, values: [], joinedBy: i < items.length - 1 ? 'AND' : '' };
+        if (named.length === 1) {
+          const o = named[0];
+          c.values = [o.ref ? o.name + ' (' + o.ref + ')' : o.name];
+        } else {
+          c.values = named.map(o => o.name);
+          c.valueCount = named.length;
+          c.valueDetails = named.map(o => ({ name: o.name, id: o.ref || '', parent: o.parentTitle || '', status: o.active === false ? 'Inactive' : 'Active' }));
+        }
+        c.api = { attribute: it.attribute, subId: it.subId == null ? '' : String(it.subId), operator: it.operator, values: ids };
+        s.criteria.push(c);
+        total++;
+      });
+      g.sections.push(s);
+    });
+    if (meta.limit) g.criteriaCount = total + ' of ' + meta.limit + ' dynamic criteria';
+
+    // Manually added and excluded members, in the export's usual shape plus the user ID.
+    const person = uid => {
+      const u = users.get(String(uid));
+      if (!u) throw new ApiReadUnsupported('member ' + uid + ' could not be named');
+      const m = u.managerId && users.get(String(u.managerId));
+      return { name: personName(u), id: clean(u.ref), userName: clean(u.userName), manager: m ? personName(m) : '', status: '', api: { userId: +uid } };
+    };
+    const addedIds = included.includedMembers.map(x => x.userId);
+    const excludedIds = excluded.excludedMembers.map(x => (x && typeof x === 'object') ? x.userId : x);
+    if (addedIds.length) g.manuallyAdded = { count: included.totalRecords, members: addedIds.map(person) };
+    if (excludedIds.length) g.manuallyExcluded = { count: excluded.totalCount, members: excludedIds.map(person) };
+    if (addedIds.length < included.totalRecords) g.warnings.push('Manually added members: read ' + addedIds.length + ' of ' + included.totalRecords + '.');
+    if (excludedIds.length < excluded.totalCount) g.warnings.push('Manually excluded members: read ' + excludedIds.length + ' of ' + excluded.totalCount + '.');
+    if (!addedIds.length) g.notes.push('No manually added members.');
+    if (!excludedIds.length) g.notes.push('No manually excluded members.');
+    return g;
+  }
+
+  // Every page of a members list (1000 to a page).
+  async function allPages(path, listKey, totalKey) {
+    let first = null;
+    const all = [];
+    for (let page = 1; page <= 50; page++) {
+      const d = await groupsCall('GET', path + '?pageNumber=' + page + '&pageSize=1000');
+      if (!first) first = d;
+      const items = (d && d[listKey]) || [];
+      all.push(...items);
+      if (!items.length || all.length >= ((d && d[totalKey]) || 0)) break;
+    }
+    return first ? Object.assign({}, first, { [listKey]: all }) : first;
+  }
+
+  async function readGroupApi(id, url, progress) {
+    if (progress) progress('details');
+    const enc = encodeURIComponent(id);
+    const [meta, detail, criteria, included, excluded] = await Promise.all([
+      groupApiMeta(),
+      groupsCall('GET', 'groups/' + enc),
+      groupsCall('GET', 'groups/' + enc + '/criteria'),
+      allPages('groups/' + enc + '/includedmembers/paged', 'includedMembers', 'totalRecords'),
+      allPages('groups/' + enc + '/excludedusers/paged', 'excludedMembers', 'totalCount')
+    ]);
+    const ids = new Set();
+    ((criteria && criteria.criteriaSubConditions) || []).forEach(s => (s.criteriaItems || []).forEach(it => (it.values || []).forEach(v => ids.add(String(v)))));
+    if (progress && ids.size) progress('values');
+    const ous = new Map();
+    const list = Array.from(ids);
+    for (let i = 0; i < list.length; i += 50) {
+      const q = list.slice(i, i + 50).map(v => 'ouIds=' + encodeURIComponent(v)).join('&');
+      (await groupsCall('GET', 'ouDetails?' + q) || []).forEach(o => ous.set(String(o.id), o));
+    }
+    // The members, then their managers.
+    const memberIds = ((included && included.includedMembers) || []).map(x => x.userId)
+      .concat(((excluded && excluded.excludedMembers) || []).map(x => (x && typeof x === 'object') ? x.userId : x));
+    let users = new Map();
+    if (memberIds.length) {
+      if (progress) progress('members');
+      users = await userDetails(memberIds);
+      const managers = Array.from(users.values()).map(u => u.managerId).filter(m => m && !users.has(String(m)));
+      if (managers.length) (await userDetails(managers)).forEach((u, k) => users.set(k, u));
+    }
+    return groupFromApi(id, url, detail, criteria, included, excluded, await groupApiMeta(), ous, users);
+  }
+
+  // The API first; the page if the API cannot read this group (the reason is kept in the export's notes).
+  async function readGroupBest(id, url, stop, progress, fromPage) {
+    try {
+      return await readGroupApi(id, url, progress);
+    } catch (e) {
+      if (e.cancelled) throw e;
+      if (stop && stop.cancelled) throw cancelled();
+      const g = await fromPage();
+      g.readFrom = 'page';
+      g.notes.push('Read from the page' + (e instanceof ApiReadUnsupported ? ' because ' + e.message : ' because the Groups API could not be used (' + clean(e.message || String(e)) + ')') + '.');
+      return g;
+    }
+  }
+
+  // ---- the button on Manage Groups
+
+  function importBar(after, label, onClick) {
+    const old = document.querySelector('.csod-la-bar');
+    if (old && old.dataset.page === 'manage' && old.isConnected) return old;
+    if (old && !busy) old.remove();
+    const btn = el('button', { type: 'button', className: 'csod-la-btn', textContent: label });
+    btn.addEventListener('click', onClick);
+    const bar = el('div', { className: 'csod-la-bar' }, btn);
+    bar.dataset.page = 'manage';
+    after.parentNode.insertBefore(bar, after.nextSibling);
+    return bar;
+  }
+
+  // A file with several groups: import one (as before) or all of them.
+  function importChoice(file, groups, onGo, onGoAll) {
+    const one = el('input', { type: 'radio', name: 'csod-la-imp', value: 'one' });
+    const all = el('input', { type: 'radio', name: 'csod-la-imp', value: 'all', checked: true });
+    dialog('Import groups from JSON', [
+      el('p', { textContent: '"' + file.name + '" has ' + groups.length + ' groups.' }),
+      el('label', {}, all, el('span', {}, el('b', { textContent: 'Import all ' + groups.length + ' groups' }), el('small', { textContent: 'Set each title and Group ID, check them all, then save every one that passes as a draft.' }))),
+      el('label', {}, one, el('span', {}, el('b', { textContent: 'Import one group' }), el('small', { textContent: 'Choose a group from the file.' })))
+    ], [
+      { text: 'Cancel', secondary: true },
+      { text: 'Continue', onClick: close => { close(); if (one.checked) importDialog(file, groups, onGo); else importAllDialog(file, groups, onGoAll); } }
+    ]);
+  }
+
+  function importAllDialog(file, groups, onGoAll) {
+    const lines = groups.map(g => {
+      const use = el('input', { type: 'checkbox', checked: true });
+      const title = el('input', { type: 'text', maxLength: 1000, value: g.title || '', style: 'width:100%;padding:4px' });
+      const ref = el('input', { type: 'text', maxLength: 100, value: ((fieldOf(g, 'Group ID') || g.title || '') + ' (copy)').slice(0, 100), style: 'width:100%;padding:4px' });
+      use.setAttribute('aria-label', 'Import ' + (g.title || 'this group'));
+      title.setAttribute('aria-label', 'Title for ' + (g.title || 'this group'));
+      ref.setAttribute('aria-label', 'Group ID for ' + (g.title || 'this group'));
+      use.addEventListener('change', () => { title.disabled = ref.disabled = !use.checked; });
+      return { g, use, title, ref };
+    });
+    const suffix = el('input', { type: 'text', value: ' (copy)', style: 'width:120px;padding:4px' });
+    const applySuffix = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Apply to all Group IDs' });
+    applySuffix.addEventListener('click', () => lines.forEach(l => { l.ref.value = ((fieldOf(l.g, 'Group ID') || l.g.title || '') + suffix.value).slice(0, 100); }));
+    const warn = el('div', { className: 'csod-la-warn', style: 'display:none' });
+    const table = el('div', { className: 'csod-la-picklist' }, ...lines.map(l => el('div', { className: 'csod-la-improw' },
+      l.use, el('div', {}, el('small', { textContent: 'Title' }), l.title), el('div', {}, el('small', { textContent: 'Group ID (must be unique)' }), l.ref))));
+    dialog('Import ' + groups.length + ' groups', [
+      el('p', { textContent: 'From "' + file.name + '". Untick any you do not want. Each group is checked the same way as a single import; then you can save the ones that pass as drafts. Nothing is published.' }),
+      el('div', { className: 'csod-la-pickbar' }, el('span', { textContent: 'Add to each original Group ID:' }), suffix, applySuffix),
+      table,
+      warn
+    ], [
+      { text: 'Cancel', secondary: true },
+      { text: 'Check groups', onClick: close => {
+        const chosen = lines.filter(l => l.use.checked).map(l => ({ g: l.g, names: { title: clean(l.title.value), ref: clean(l.ref.value) } }));
+        if (!chosen.length) { warn.textContent = 'Tick at least one group.'; warn.style.display = ''; return; }
+        if (chosen.some(c => !c.names.title || !c.names.ref)) { warn.textContent = 'Every ticked group needs a title and a Group ID.'; warn.style.display = ''; return; }
+        const seen = new Map(), dup = [];
+        chosen.forEach(c => { const k = c.names.ref.toLowerCase(); if (seen.has(k)) dup.push(c.names.ref); seen.set(k, 1); });
+        if (dup.length) { warn.textContent = 'Each Group ID must be different. Used more than once: ' + Array.from(new Set(dup)).join(', ') + '.'; warn.style.display = ''; return; }
+        close();
+        onGoAll(chosen);
+      } }
+    ], true);
+  }
+
+  async function chooseImport(onGo, onGoAll) {
+    let file;
+    try { file = await pickJsonFile(); } catch (e) {
+      dialog('Could not use that file', [el('p', { textContent: e.message })], [{ text: 'Close' }]);
+      return;
+    }
+    let groups;
+    try { groups = groupsInFile(file.data); } catch (e) {
+      dialog('Could not use that file', [el('p', { textContent: e.message })], [{ text: 'Close' }]);
+      return;
+    }
+    groups.forEach(g => { if (!g.portal && file.data && file.data.portal) g.portal = file.data.portal; });
+    importDialog(file, groups, onGo, onGoAll);
+  }
+
+  function initManage() {
+    const h1 = Array.from(document.querySelectorAll('h1')).find(h => clean(h.textContent) === 'Manage Groups');
+    if (!h1) return;
+    // The heading shares a row with the Create Group button: put the bar under the row.
+    const bar = importBar(h1.parentElement, 'Import Group(s)', () => chooseImport(apiCreate, apiCreateAll));
+    if (bar.querySelector('.csod-la-groups')) return;
+    const exp = el('button', { type: 'button', className: 'csod-la-btn csod-la-groups', textContent: 'Export Groups' });
+    statusEl = el('span', { className: 'csod-la-status' });
+    cancelBtn = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Cancel' });
+    cancelBtn.style.display = 'none';
+    cancelBtn.addEventListener('click', cancelRun);
+    exp.addEventListener('click', () => { if (!busy) pickGroups(list => chooseFormat(0, fmt => exportGroups(list, fmt), list.length)); });
+    const cmp = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Compare Exports' });
+    cmp.addEventListener('click', () => { if (!busy) compareDialog(); });
+    bar.prepend(exp);
+    const use = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Group Usage' });
+    use.addEventListener('click', () => { if (!busy) groupUsageDialog(null); });
+    bar.append(cmp, use, statusEl, cancelBtn);
+    buttons = Array.from(bar.querySelectorAll('.csod-la-btn:not(.sec)'));
+  }
+
+  // ---- "Export Group" in each row's Row Actions menu on Manage Groups
+  //
+  // The menu (View members, Copy, View Modification History) belongs to the page, so
+  // the script remembers which row was clicked, and when that menu opens it adds an
+  // "Export Group" item copied from the menu's own last item (same look). The group
+  // is found from a link in the row, or else by the row's ID (Group ID) and Title.
+
+  let menuRow = null, menuRowAt = 0;
+  const MENU_TEXTS = ['View members', 'View Modification History'];
+
+  function rememberRow(e) {
+    if (!MANAGE_PATH.test(location.pathname)) return;
+    const row = e.target.closest && e.target.closest('tr, [role="row"]');
+    if (row && !row.closest('.csod-la-dlg')) { menuRow = row; menuRowAt = Date.now(); }
+  }
+
+  // Title, Group ID and internal ID of a row, using the table's own column headings.
+  function rowGroup(row) {
+    const cells = Array.from(row.querySelectorAll(':scope > td, :scope > th, :scope > [role="cell"], :scope > [role="gridcell"], :scope > [role="rowheader"]'));
+    const table = row.closest('table, [role="table"], [role="grid"]');
+    const heads = table ? Array.from(table.querySelectorAll('th, [role="columnheader"]')).filter(h => !row.contains(h)) : [];
+    const col = name => {
+      const i = heads.findIndex(h => clean(h.textContent).toLowerCase() === name);
+      return i >= 0 && cells[i] ? clean(cells[i].textContent) : '';
+    };
+    const link = Array.from(row.querySelectorAll('a[href]')).map(a => (a.getAttribute('href').match(/\/groups\/(\d+)/) || [])[1]).find(Boolean) || '';
+    return { title: col('title') || (cells[0] ? clean(cells[0].textContent) : ''), ref: col('id') || (cells[1] ? clean(cells[1].textContent) : ''), id: link };
+  }
+
+  const leafWith = (root, text) => Array.from(root.querySelectorAll('*')).find(n => !n.children.length && clean(n.textContent) === text) || null;
+
+  // The open Row Actions menu, as { container, last } (last = its last item), or null.
+  function findRowMenu() {
+    const first = leafWith(document.body, MENU_TEXTS[0]);
+    const last = first && leafWith(document.body, MENU_TEXTS[1]);
+    if (!first || !last) return null;
+    let box = first.parentElement;
+    while (box && !box.contains(last)) box = box.parentElement;
+    if (!box) return null;
+    let item = last;
+    while (item.parentElement !== box) item = item.parentElement;
+    return { container: box, last: item };
+  }
+
+  function closeRowMenu(container) {
+    const esc = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true };
+    (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', esc));
+    container.dispatchEvent(new KeyboardEvent('keydown', esc));
+    setTimeout(() => {
+      if (container.isConnected) ['pointerdown', 'mousedown', 'mouseup', 'click'].forEach(t => document.body.dispatchEvent(new MouseEvent(t, { bubbles: true })));
+    }, 150);
+  }
+
+  function addRowMenuItem() {
+    if (!MANAGE_PATH.test(location.pathname) || !menuRow || Date.now() - menuRowAt > 10000) return;
+    const m = findRowMenu();
+    if (!m || m.container.querySelector('[data-csod-la-export]')) return;
+    const row = menuRow;
+    const item = m.last.cloneNode(true);
+    item.setAttribute('data-csod-la-export', '');
+    [item, ...item.querySelectorAll('[id]')].forEach(n => { if (n.id) n.id = n.id + '-csod-la-export'; });
+    [item, ...item.querySelectorAll('[aria-selected], [aria-checked], [data-focused], [data-highlighted]')].forEach(n => {
+      n.removeAttribute('aria-selected'); n.removeAttribute('aria-checked'); n.removeAttribute('data-focused'); n.removeAttribute('data-highlighted');
+    });
+    const text = leafWith(item, MENU_TEXTS[1]);
+    if (text) text.textContent = 'Export Group'; else item.textContent = 'Export Group';
+    if (!item.hasAttribute('tabindex')) item.setAttribute('tabindex', '-1');
+    const go = e => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      closeRowMenu(m.container);
+      if (busy) return;
+      exportRowGroup(rowGroup(row));
+    };
+    item.addEventListener('click', go);
+    item.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') go(e); });
+    // Keep the page's own menu handlers from seeing presses on this item.
+    ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(t => item.addEventListener(t, e => e.stopPropagation()));
+    m.last.after(item);
+  }
+
+  async function exportRowGroup(g) {
+    let id = g.id;
+    if (!id) {
+      try { id = await findGroupId(g.ref, g.title, null); } catch (e) { id = ''; }
+    }
+    if (!id) {
+      dialog('Export Group', [el('p', { textContent: 'Could not find the group "' + (g.title || g.ref) + '" through the Groups API. Open the group and use Export Group on its page instead.' })], [{ text: 'Close' }]);
+      return;
+    }
+    chooseFormat(0, fmt => exportGroups([{ id, title: g.title || g.ref }], fmt), 1);
+  }
+
+  // ---- Export groups: choose them from the Groups API's list, then read each one.
+  // GET groups?Keyword=&SortBy=title&SortOrder=Ascending&PageNumber=&PageSize= -> { groups, totalCount }
+
+  const PICK_SIZE = 50;
+
+  function pickGroups(onGo) {
+    const chosen = new Map();   // groupId -> title, kept across searches and pages
+    let page = 1, total = 0, keyword = '', shown = [], loading = 0;
+    const search = el('input', { type: 'search', placeholder: 'Title or Group ID (blank for all)', style: 'flex:1;min-width:160px;padding:5px' });
+    // Active groups only (ticked by default): asks the list the way the Manage Groups page does
+    // (no IncludeInactive), and also hides any inactive group that still comes back.
+    const activeOnly = el('input', { type: 'checkbox', checked: true });
+    activeOnly.addEventListener('change', () => { page = 1; load(); });
+    let hidden = 0;
+    search.setAttribute('aria-label', 'Search groups');
+    const go = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Search' });
+    const all = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Select all on this page' });
+    const none = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Clear selection' });
+    const prev = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Previous' });
+    const next = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Next' });
+    const pageInfo = el('span', { className: 'csod-la-status' });
+    const count = el('span', { className: 'csod-la-status' });
+    count.setAttribute('aria-live', 'polite');
+    const rows = el('div', { className: 'csod-la-picklist' });
+    const say = t => { rows.replaceChildren(el('p', { className: 'csod-la-status', textContent: t })); };
+    const refresh = () => {
+      count.textContent = chosen.size ? chosen.size + ' selected' : 'Tick the groups to export';
+      exportBtn.disabled = !chosen.size;
+      exportBtn.textContent = chosen.size ? 'Export ' + chosen.size + ' group' + (chosen.size === 1 ? '' : 's') : 'Export';
+    };
+    const draw = () => {
+      rows.replaceChildren();
+      if (!shown.length) { say(keyword ? 'No groups match "' + keyword + '".' : 'No groups.'); }
+      shown.forEach(g => {
+        const id = String(g.groupId);
+        const box = el('input', { type: 'checkbox', checked: chosen.has(id) });
+        box.addEventListener('change', () => { if (box.checked) chosen.set(id, g.title); else chosen.delete(id); refresh(); });
+        const sub = [g.ref && g.ref !== g.title ? 'Group ID: ' + g.ref : '', g.parentGroupTitle ? 'Parent: ' + g.parentGroupTitle : '', g.active === false ? 'Inactive' : ''].filter(Boolean).join(' · ');
+        rows.append(el('label', {}, box, el('span', {}, el('b', { textContent: g.title || '(untitled)' }), sub ? el('small', { textContent: sub }) : null)));
+      });
+      const pages = Math.max(1, Math.ceil(total / PICK_SIZE));
+      pageInfo.textContent = total ? 'Page ' + page + ' of ' + pages + ' (' + total + ' group' + (total === 1 ? '' : 's') + ')' +
+        (hidden ? ' · ' + hidden + ' inactive hidden on this page' : '') : '';
+      prev.disabled = page <= 1;
+      next.disabled = page >= pages;
+    };
+    const load = async () => {
+      const mine = ++loading;
+      say('Loading…');
+      try {
+        const q = new URLSearchParams({ SortBy: 'title', SortOrder: 'Ascending', PageNumber: String(page), PageSize: String(PICK_SIZE) });
+        if (!activeOnly.checked) q.set('IncludeInactive', 'true');
+        if (keyword) q.set('Keyword', keyword);
+        const d = await groupsCall('GET', 'groups?' + q);
+        if (mine !== loading) return;
+        const got = (d && d.groups) || [];
+        shown = activeOnly.checked ? got.filter(g => g.active !== false) : got;
+        hidden = got.length - shown.length;
+        total = (d && d.totalCount) || got.length;
+        draw();
+      } catch (e) {
+        if (mine === loading) say('Could not load the groups: ' + (e.message || e));
+      }
+    };
+    const doSearch = () => { keyword = clean(search.value); page = 1; load(); };
+    go.addEventListener('click', doSearch);
+    search.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doSearch(); } });
+    prev.addEventListener('click', () => { if (page > 1) { page--; load(); } });
+    next.addEventListener('click', () => { page++; load(); });
+    all.addEventListener('click', () => { shown.forEach(g => chosen.set(String(g.groupId), g.title)); draw(); refresh(); });
+    none.addEventListener('click', () => { chosen.clear(); draw(); refresh(); });
+    let exportBtn;
+    dialog('Export Groups', [
+      el('p', { textContent: 'Search, tick the groups you want (ticks are kept when you search again or change page), then click Export.' }),
+      el('div', { className: 'csod-la-pickbar' }, search, go),
+      el('div', { className: 'csod-la-pickbar' }, el('label', { style: 'display:flex;gap:6px;align-items:center;padding:0' }, activeOnly, el('span', { textContent: 'Active groups only' }))),
+      rows,
+      el('div', { className: 'csod-la-pickbar' }, prev, next, pageInfo),
+      el('div', { className: 'csod-la-pickbar' }, all, none, count)
+    ], [
+      { text: 'Cancel', secondary: true },
+      { text: 'Export', onClick: close => {
+        if (!chosen.size) return;
+        close();
+        onGo(Array.from(chosen, ([id, title]) => ({ id, title })));
+      } }
+    ], true);
+    exportBtn = Array.from(document.querySelectorAll('.csod-la-dlg')).pop().querySelector('.csod-la-foot button:last-child');
+    refresh();
+    load();
+    search.focus();
+  }
+
+  function exportGroups(list, fmt) {
+    run(async (progress, stop) => {
+      const groups = [];
+      for (let i = 0; i < list.length; i++) {
+        if (stop.cancelled) throw cancelled();
+        const { id, title } = list[i];
+        const url = location.origin + '/ui/acl-admin-ui/app/groups/' + id;
+        const p = part => progress('Group ' + (i + 1) + ' of ' + list.length + ': ' + title + ' · ' + part + '…');
+        p('reading');
+        try {
+          groups.push(await readGroupBest(id, url, stop, p, () => readGroupAt(url, stop, p)));
+        } catch (e) {
+          if (e.cancelled || stop.cancelled) throw cancelled();
+          groups.push({ title, groupId: id, url, fields: [], sections: [], notes: [], warnings: ['Could not be read: ' + (e.message || e)] });
+        }
+      }
+      progress('');
+      previewFiles({ format: GROUP_FORMAT, version: FORMAT_VERSION, script: SCRIPT_VERSION, exportedAt: new Date().toISOString(), portal: location.hostname, groups }, fmt);
+    });
   }
 
   function addCss() {
@@ -1482,6 +3235,7 @@
     if (window.top !== window) return;   // never inside the hidden frames the export opens
     const gm = location.pathname.match(GROUP_PATH);
     if (gm) { addCss(); initGroup(gm[1]); return; }
+    if (MANAGE_PATH.test(location.pathname)) { addCss(); initManage(); return; }
     if (/^\/ui\/acl-admin-ui\//i.test(location.pathname)) {   // another groups page: no button
       const old = document.querySelector('.csod-la-bar');
       if (old && !busy) old.remove();
@@ -1496,9 +3250,12 @@
   if (typeof window !== 'undefined' && window.__CSOD_LA_TEST && window.__CSOD_LA_TEST !== 'ui') return;
 
   init();
+  document.addEventListener('click', rememberRow, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') rememberRow(e); }, true);
   // The page redraws parts of itself (search, filters, paging): put the boxes and bar back.
   let pending = false;
   new MutationObserver(() => {
+    addRowMenuItem();   // a Row Actions menu just opened: add Export Group right away
     if (pending) return;
     pending = true;
     setTimeout(() => { pending = false; init(); }, 300);
