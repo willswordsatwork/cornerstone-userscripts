@@ -61,6 +61,6 @@
     "description": "Shows the direct MP4 and HLS links for the video on the Video Admin page.",
     "where": "Video Admin",
     "files": ["csod-mp4-video-link.user.js"],
-    "matches": ["https://*.csod.com/LMS/Video/Admin/VideoAdminAdd.aspx*"]
+    "matches": ["https://*.csod.com/LMS/Video/Admin/*"]
   }
 ]
