@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         Cornerstone Video MP4 Link
 // @namespace    https://github.com/willswords/csod-mp4-video-link
-// @version      1.1
+// @version      1.2
 // @author       Will Findlay <https://greasyfork.org/en/users/990849>
-// @description  Shows the direct MP4 (and HLS) link for the video on Cornerstone's Video Admin page.
+// @description  Shows the direct MP4 (and HLS) link for the video on Cornerstone's Video Admin pages, plus download links for closed-caption files on the Confirm step.
 // @match        https://*.csod.com/LMS/Video/Admin/VideoAdminAdd.aspx*
+// @match        https://*.csod.com/LMS/Video/Admin/VideoAdminConfirm.aspx*
 // @homepageURL  https://github.com/willswords/csod-mp4-video-link
 // @updateURL    https://raw.githubusercontent.com/willswords/csod-mp4-video-link/main/csod-mp4-video-link.user.js
 // @downloadURL  https://raw.githubusercontent.com/willswords/csod-mp4-video-link/main/csod-mp4-video-link.user.js
@@ -18,17 +19,19 @@
     'use strict';
 
     var BOX_ID = 'csod-mp4-link-box';
+    var IS_ADD_PAGE = /VideoAdminAdd\.aspx/i.test(location.pathname);
 
     // The player config is passed to *_ucVideoPlayer_init({...}) in an inline script.
-    // Pull the media sources out of it; fall back to whatever the <video> element is playing.
+    // Pull the media sources and caption tracks out of it; fall back to whatever the <video> element is playing.
     function findSources() {
-        var found = { mp4: null, hls: null, title: null };
+        var found = { mp4: null, hls: null, title: null, tracks: [] };
         var scripts = document.querySelectorAll('script:not([src])');
         var srcRe = /"src"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
         for (var i = 0; i < scripts.length; i++) {
             var text = scripts[i].textContent;
             if (text.indexOf('ucVideoPlayer_init(') === -1 || text.indexOf('"source"') === -1) continue;
             var m;
+            srcRe.lastIndex = 0;
             while ((m = srcRe.exec(text))) {
                 var url = unescapeJson(m[1]);
                 if (!/^https?:/i.test(url)) continue;
@@ -37,6 +40,7 @@
             }
             var t = /"title"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text);
             if (t && !found.title) found.title = unescapeJson(t[1]);
+            if (!found.tracks.length) found.tracks = parseTracks(text);
             if (found.mp4) break;
         }
         if (!found.mp4) {
@@ -45,6 +49,32 @@
             if (vsrc && /\.mp4(\?|$)/i.test(vsrc)) found.mp4 = vsrc;
         }
         return found;
+    }
+
+    // "track":[{"kind":"captions","type":"text/vtt","src":"/clientimg/.../16_..._SRT.srt","label":"English (US)","srclang":"en-US"}]
+    function parseTracks(text) {
+        var m = /"track"\s*:\s*(\[[^\]]*\])/.exec(text);
+        if (!m) return [];
+        var arr;
+        try { arr = JSON.parse(m[1]); } catch (e) { return []; }
+        return arr.filter(function (tr) { return tr && tr.src; }).map(function (tr) {
+            return {
+                url: new URL(tr.src, location.origin).href,
+                label: tr.label || '',
+                lang: tr.srclang || ''
+            };
+        });
+    }
+
+    // The Confirm page lists uploaded caption names like "(en-US) NIRAD02b Result a Study in Epic.srt".
+    function captionFilenames() {
+        var map = {};
+        var el = document.getElementById('closedCaptionsContainer');
+        if (!el) return map;
+        var re = /\(([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*)\)\s*([^\n\r]+?\.(?:srt|vtt))/gi;
+        var m;
+        while ((m = re.exec(el.textContent))) map[m[1].toLowerCase()] = m[2].trim();
+        return map;
     }
 
     function unescapeJson(s) {
@@ -68,7 +98,37 @@
         return null;
     }
 
-    function makeRow(label, url) {
+    function safeFilename(name) {
+        return name.replace(/[\\/:*?"<>|]+/g, '_').trim();
+    }
+
+    // Fetch with the session cookie and save under the original name; fall back to opening the file.
+    function downloadFile(url, filename, link) {
+        var original = link.textContent;
+        link.textContent = 'Downloading…';
+        fetch(url, { credentials: 'include' })
+            .then(function (r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.blob();
+            })
+            .then(function (blob) {
+                var a = document.createElement('a');
+                var obj = URL.createObjectURL(blob);
+                a.href = obj;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(function () { URL.revokeObjectURL(obj); }, 5000);
+                link.textContent = original;
+            })
+            .catch(function () {
+                link.textContent = original;
+                window.open(url, '_blank', 'noopener');
+            });
+    }
+
+    function makeRow(label, url, download) {
         var row = document.createElement('div');
         row.style.cssText = 'margin:6px 0;';
 
@@ -112,16 +172,40 @@
 
         actions.appendChild(open);
         actions.appendChild(copy);
+
+        if (download) {
+            var dl = document.createElement('a');
+            dl.href = 'javascript:void(0)';
+            dl.textContent = 'Download';
+            dl.title = 'Save as ' + download;
+            dl.style.marginLeft = '12px';
+            dl.addEventListener('click', function (e) {
+                e.preventDefault();
+                downloadFile(url, download, dl);
+            });
+            actions.appendChild(dl);
+        }
+
         row.appendChild(lbl);
         row.appendChild(input);
         row.appendChild(actions);
         return row;
     }
 
+    function captionName(track, names, title, count) {
+        var ext = (/\.(srt|vtt)(\?|$)/i.exec(track.url) || [, 'srt'])[1].toLowerCase();
+        var name = names[track.lang.toLowerCase()];
+        if (!name) {
+            var base = (title || 'captions').replace(/^[0-9a-f-]{36}_/i, '').replace(/\.[a-z0-9]+$/i, '');
+            name = base + (count > 1 && track.lang ? '.' + track.lang : '') + '.' + ext;
+        }
+        return safeFilename(name);
+    }
+
     function render() {
         if (document.getElementById(BOX_ID)) return true;
         var src = findSources();
-        if (!src.mp4 && !src.hls) return false;
+        if (!src.mp4 && !src.hls && !src.tracks.length) return false;
 
         var box = document.createElement('div');
         box.id = BOX_ID;
@@ -145,12 +229,26 @@
         if (src.mp4) box.appendChild(makeRow('MP4', src.mp4));
         if (src.hls) box.appendChild(makeRow('HLS stream (.m3u8)', src.hls));
 
-        var exp = tokenExpiry(src.mp4 || src.hls);
+        if (src.tracks.length) {
+            var capNames = captionFilenames();
+            src.tracks.forEach(function (tr) {
+                var file = captionName(tr, capNames, src.title, src.tracks.length);
+                var label = 'Captions' + (tr.label ? ' – ' + tr.label : '') + (tr.lang ? ' (' + tr.lang + ')' : '');
+                box.appendChild(makeRow(label, tr.url, file));
+            });
+        } else if (IS_ADD_PAGE) {
+            var hint = document.createElement('div');
+            hint.style.cssText = 'margin-top:6px;color:#555;';
+            hint.textContent = 'Caption file links aren\'t available on this step. Click "Confirm" in the step bar above to see and download them.';
+            box.appendChild(hint);
+        }
+
+        var exp = tokenExpiry(src.mp4 || src.hls || '');
         if (exp) {
             var note = document.createElement('div');
             note.style.cssText = 'margin-top:6px;color:#8a4b00;';
-            note.textContent = 'These links contain a signed token and expire at ' + exp.toLocaleString() +
-                '. Reload this page to get fresh links.';
+            note.textContent = 'The video links contain a signed token and expire at ' + exp.toLocaleString() +
+                '. Reload this page to get fresh links.' + (src.tracks.length ? ' Caption links do not expire.' : '');
             box.appendChild(note);
         }
 
