@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "Copy Kit for Cornerstone",
   "short_name": "Copy Kit",
-  "version": "2.3.0",
-  "description": "Export, import and document Cornerstone reports, custom emails, learning assignments and groups. Copy them between portals.",
+  "version": "2.4.0",
+  "description": "Export, import and document Cornerstone reports, emails, assignments, groups and playlists. Document curricula.",
   "minimum_chrome_version": "111",
   "icons": {
     "16": "icons/icon16.png",
@@ -19,6 +19,7 @@
     "https://*.csod.com/LMS/*",
     "https://*.csod.com/Email/*",
     "https://*.csod.com/phnx/driver.aspx*",
+    "https://*.csod.com/ui/lms-learner-playlist/*",
     "https://*.csod.com/ui/acl-admin-ui/*"
   ],
   "background": {

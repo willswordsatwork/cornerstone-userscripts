@@ -34,6 +34,28 @@
     "matches": ["https://*.csod.com/phnx/driver.aspx*", "https://*.csod.com/ui/acl-admin-ui/*"]
   },
   {
+    "id": "playlists",
+    "name": "Playlists",
+    "description": "Export playlist, Export playlists and Import playlist(s) buttons: save playlists with their items and cover images, and create new ones from a file.",
+    "where": "My Playlists and playlist pages",
+    "files": ["csod-playlists.user.js"],
+    "matches": ["https://*.csod.com/ui/lms-learner-playlist/*"]
+  },
+  {
+    "id": "curricula-export",
+    "name": "Curricula export",
+    "description": "Export curriculum and Export curricula buttons: the structure and rules as an admin document, outline, titles list, learner guide, Excel or JSON.",
+    "where": "Curricula list and curriculum editor",
+    "files": ["csod-curricula-export.user.js"],
+    "matches": [
+      "https://*.csod.com/LMS/Admin/Curricula/NewUI/*",
+      "https://*.csod.com/LMS/admin/curricula/NewUI/*",
+      "https://*.csod.com/LMS/Admin/curricula/NewUI/*",
+      "https://*.csod.com/LMS/Curricula/NewUI/*",
+      "https://*.csod.com/LMS/curricula/NewUI/*"
+    ]
+  },
+  {
     "id": "video-link",
     "name": "Video MP4 link",
     "description": "Shows the direct MP4 and HLS links for the video on the Video Admin page.",
