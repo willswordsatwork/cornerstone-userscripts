@@ -62,5 +62,14 @@
     "where": "Video Admin",
     "files": ["csod-mp4-video-link.user.js"],
     "matches": ["https://*.csod.com/LMS/Video/Admin/*"]
-  }
+  },
+   {   "id": "csod-security-roles",
+    "name": "Security Roles",
+    "description": "Export security role permissions and constraints and import them to new security roles, or to update existing ones.",
+    "where": "Security Roles",
+    "files": ["csod-security-roles.user.js"],
+    "matches": [
+      "https://*.csod.com/Security/*",
+      "https://*.csod.com/security/*"]
+}
 ]

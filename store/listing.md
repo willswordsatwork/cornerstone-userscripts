@@ -2,12 +2,13 @@
 
 Everything the Chrome Web Store Developer Dashboard asks for, in the order of its tabs. Copy each field into the dashboard as it is. Text inside code blocks is ready to paste; the store shows descriptions as plain text, so they use no Markdown.
 
-The extension does seven things with one purpose, helping Cornerstone administrators copy and document what they manage:
+The extension does eight things with one purpose, helping Cornerstone administrators copy and document what they manage:
 
 - **Reports:** export, import and document Reporting 2.0 report settings.
 - **Custom emails:** export and import the custom emails of ILT sessions, curricula, materials, online training and admin emails.
 - **Learning assignments:** export the full configuration of Learning Assignment Tool assignments, one or many, with the criteria of the groups they use, as a readable document, JSON or an Excel summary.
 - **Groups:** export one or many groups, import groups from a file as unpublished drafts, compare two exports, and show which assignments use a group.
+- **Security roles:** export one or many security roles (general details, permissions, constraints, dynamic assignment and optional users) to HTML, JSON or Excel, and import roles from JSON to create new roles or update existing ones.
 - **Playlists:** export one or many learner playlists, with their items, comments and cover images, and import them as new playlists.
 - **Curricula:** export curricula as an admin document, a short outline, a titles-only list, a learner guide, an Excel summary or JSON.
 - **Video links:** show the direct MP4 link of an uploaded video on the Video Admin page.
@@ -19,11 +20,11 @@ A settings page (the toolbar icon, or Extension options) switches each tool on o
 - **Approval.** The listing is published under a developer account and names a publisher. Check with your manager (and, if needed, Legal or IT) that you may publish it, and under whose name.
 - **Developer account.** Register at [https://chrome.google.com/webstore/devconsole](https://chrome.google.com/webstore/devconsole). It costs a one-time US$5 fee and needs 2-step verification on the Google account. Pay the fee yourself in the dashboard.
 - **Trader status.** The dashboard asks whether you publish as a trader (a business) under EU law. A free tool shared by an employee is usually "non-trader", but follow your company's guidance.
-- **Privacy policy URL.** Hosted on GitHub: [https://github.com/willswordsatwork/cornerstone-userscripts/blob/main/store/PRIVACY.md](https://github.com/willswordsatwork/cornerstone-userscripts/blob/main/store/PRIVACY.md) (the contact line points to the Issues page). The policy was updated for group import (effective 11 December 2026). Push it before you submit.
+- **Privacy policy URL.** Hosted on GitHub: [https://github.com/willswordsatwork/cornerstone-userscripts/blob/main/store/PRIVACY.md](https://github.com/willswordsatwork/cornerstone-userscripts/blob/main/store/PRIVACY.md) (the contact line points to the Issues page). The policy was updated for group import (effective 12 December 2026). Push it before you submit.
 - **Support contact.** The GitHub Issues page: [https://github.com/willswordsatwork/cornerstone-userscripts/issues](https://github.com/willswordsatwork/cornerstone-userscripts/issues)
 - **Summary.** The summary below now mentions playlists and curricula. manifest.json (version 2.4.0) already has it; the store takes the summary from there.
 - **Promo tiles.** The small and marquee tiles in [images/](images/) show the name "Copy Kit for Cornerstone".
-- **Screenshots.** Five, covering reports and emails, plus one that shows where the buttons appear. The store takes at most five, so learning assignments, groups, playlists and curricula have no screenshot of their own; the description covers them.
+- **Screenshots.** Five, covering reports and emails, plus one that shows where the buttons appear. The store takes at most five, so learning assignments, groups, playlists and curricula have no screenshot of their own; the description covers them. Add security roles to the list of features covered by the description rather than dedicated screenshots.
 
 ### Package
 
@@ -44,7 +45,8 @@ Copy Kit for Cornerstone
 Taken from manifest.json ("description"), which already matches (111 of 132 characters):
 
 ```
-Export, import and document Cornerstone reports, emails, assignments, groups and playlists. Document curricula.
+Export, import and document Cornerstone reports, emails, learning assignments, groups, security roles, playlists and curricula.
+
 ```
 
 #### Description
@@ -114,6 +116,17 @@ Choose two export files (two group exports, or two assignment exports) and get a
 
 Group Usage and Find Assignments Where Used
 From assignment export files you choose, lists which assignments use each group. On a group's page, "Find Assignments Where Used" lists the assignments that use that group. Save the list as HTML or Excel. It is as current as the files you choose.
+
+SECURITY ROLES (Security Role Administration and role pages)
+Export Role and Export Roles
+On Security Role Administration, tick any number of roles (active roles only, unless you untick the filter) and export them at once, or click Export Role on a single row or on a role's own General, Users or Assignment Rules page. For each role it records general details (name, ID, category, parent role, description, active state), direct and child-inherited permissions, general and per-permission constraints, dynamic assignment rules and, if you choose, the users assigned to the role. Save as a readable HTML document, JSON, an Excel workbook, or any combination, after a preview. Export only reads: it opens each role's wizard in the background and cancels it without saving.
+
+Import Role(s)
+Reads a security role JSON export and creates new roles or updates existing ones.
+- Choose Create new role or Update an existing role, and edit each role's Name and ID before running.
+- Sets general details, adds missing direct permissions (skipping child-inherited permissions), and optionally applies user-relative constraints, Group constraints (via Cornerstone's Groups API) and other OU constraints (Division, Location, Position, Grade, Cost Center and custom OUs), preserving Include Subordinates.
+- Optionally imports dynamic assignment rules (unticked by default because saving rules assigns matching users immediately).
+- Defaults new roles to inactive, supports an Additive only option when updating, and offers a Dry run mode. Any non-OU specific constraints or cross-portal parent roles are listed in the log for manual setup.
 
 PLAYLISTS (My Playlists and playlist pages)
 

@@ -8,6 +8,7 @@ Userscripts that copy and document Cornerstone settings through files: two for R
 | [csod-report-settings-import.user.js](csod-report-settings-import.user.js) | An **Import settings** button on every Reporting 2.0 page. It reads an export file and either creates a new report in My Reports or replaces the settings of the saved report open in the designer. |
 | [csod-custom-emails.user.js](csod-custom-emails.user.js) | **Export emails** and **Import emails** buttons wherever Cornerstone edits custom emails, and **Export this email** and **Import into this email** on an open email. Export saves custom emails to `cornerstone-emails-<…>.json`; import adds them to another item or fills in the open email (see [Custom emails](#custom-emails)). |
 | [csod-learning-assignments.user.js](csod-learning-assignments.user.js) | An **Export assignment details** button in the Learning Assignment Tool: on an Assignment Summary for that assignment, and on Manage Learning Assignments for every assignment you tick, with the criteria of each group in the user criteria (see [Learning assignments](#learning-assignments)). On the group pages, buttons to export one or many groups, import groups from a file as unpublished drafts, compare two exports, and show which assignments use a group (see [Groups](#groups)). Exports save a readable HTML document, a JSON file, an Excel summary, or any of them. |
+| [csod-security-roles.user.js](csod-security-roles.user.js) | **Export Roles**, **Import Role(s)** and per-row **Export Role** links on Security Role Administration, plus **Export Role** on a role's own pages. Exports roles (general details, permissions, constraints, dynamic assignment and optional users) to HTML, JSON or Excel, and imports roles from JSON to create new roles or update existing ones (see [Security roles](#security-roles)). |
 | [csod-mp4-video-link.user.js](csod-mp4-video-link.user.js) | A **Direct video link** box under the player on the Video Admin page, with the video's MP4 and HLS (.m3u8) links to copy or open (see [Video MP4 link](#video-mp4-link)). |
 
 ## Install
@@ -351,6 +352,49 @@ Every export dialog offers an **Excel summary** (`.xlsx`) next to HTML and JSON.
 Assignment exports have all six sheets (the group sheets only with group criteria); group exports have the three group sheets. The sheets share keys (Assignment ID, and each group's Internal ID and Group ID), so Power BI or a database can join them. Each sheet has a bold, frozen header row and filters. Counts are numbers; IDs stay text.
 
 `.gitignore` keeps `learning-assignment*.json`, `learning-assignment*.html`, `group *.json` and `group *.html` out of the repository. Add `groups *`, `*.xlsx`, `comparison *.html`, `group usage *` and `where used *` too, since those files hold the same data.
+
+## Security roles
+
+`csod-security-roles.user.js` (`v0.4.0`) exports Cornerstone security roles to JSON, a readable HTML document and an Excel workbook (with a preview before saving), and imports roles back from JSON to create new roles or update existing ones.
+
+It runs on `/Security/*` and `/security/*`, adding **Export Roles**, **Import Role(s)** and a per-row **Export Role** link on **Security Role Administration** (`SecurityRoleAdmin.aspx`), plus **Export Role** on a role's own General, Users and Assignment Rules pages.
+
+### Exporting roles
+
+Export is read-only: it opens each role's edit wizard (`CurrMode=2`) in the background, walks **General -> Permissions -> Constraints** and posts **Cancel** so it never saves. It also reads **Dynamic Assignment** (and optionally every page of **Users**) from `SecurityRoleUsers.aspx`.
+
+- **Inherited permissions:** Inheritance runs upward from child roles to parent roles. Permissions inherited from a child role are flagged with `inheritedFromChild: true` in the JSON and tagged `from child role` in HTML and Excel.
+- **Formats:** Choose any combination of **HTML**, **JSON** and **Excel** (sheets for Roles, Permissions, Constraints, Dynamic Assignment and optionally Users). A sandboxed HTML preview opens before anything is saved.
+
+### Importing roles
+
+Click **Import Role(s)** on **Security Role Administration** and pick an exported `.json` file. For each role in the file, choose **Create new role** or **Update** an existing role, and edit the **Name** and **ID** (`txtRef`) before running. When the JSON comes from a different portal (such as Pilot to Production), the dialog shows a cross-portal notice and matches **Parent Role**, **Category**, **Permissions**, **Constraints** and **Dynamic Assignment Rules** by title/name instead of portal IDs.
+
+- **General details:** Sets Name, ID, Category, Description, Active status (new roles only) and Parent Role:
+  - Uses the saved Parent Role ID for **System Administrator** (`-1`) or same-portal imports.
+  - On cross-portal imports, resolves Parent Role by exact title — checking visible roles on **Security Role Administration** first, then searching the Parent Role picker pop-up (`SecurityRoleAdminSelect.aspx`, active roles first, then inactive). If zero or multiple exact matches exist, it defaults to **System Administrator** so Step 1 can submit and logs the details in **Manual follow-up**.
+- **Permissions:** Adds missing direct permissions through the `SecurityPermissions.aspx` pop-up (preferring title matching across portals) and syncs checkboxes on the Permissions step. Permissions marked `inheritedFromChild: true` are skipped so they remain managed by child roles. If Cornerstone blocks **Next** because a permission requires a missing prerequisite, the script unticks the blocked permission(s), logs them in **Manual follow-up** and continues to Constraints and Save.
+- **Constraints (optional, ticked by default):** Applies missing general and per-permission constraints via `AddGeneralConstraints.aspx`:
+  - **User-relative constraints** (such as *Restrict to User's Division* or *Restrict to User Self And Subordinates*).
+  - **Group constraints** (`SPECIFIC_OU_128`), resolved automatically through Cornerstone's Groups API (`core-group-ui-bff/v1/groups`), preserving **Include Subordinates**.
+  - **Other OU constraints** (Division, Location, Position, Grade, Cost Center and custom OUs), resolved through Cornerstone's two-step `SelectOrgUnits.aspx` picker, preserving **Include Subordinates**.
+- **Dynamic assignment rules (opt-in, unticked by default):** Adds missing rules via `SecurityRoleAssignmentRules.aspx` (using the Groups API for Groups and `SelectOrgUnits.aspx` for other OU types), sets **Include Subordinates**, ticks **Dynamically Assign** and saves. Left unticked by default because saving rules assigns matching users immediately.
+
+### Import options
+
+- **Create new roles as inactive** (default on): Keeps newly created roles inactive until you review them. Ignored when updating an existing role.
+- **Additive only (when updating):** Preserves existing permissions on the target role that are not in the JSON file.
+- **Dry run:** Walks the selected steps and cancels without saving.
+- **Copy log:** Copies the full run log (including any manual follow-up items) to the clipboard.
+
+### What import skips (logged as manual follow-up)
+
+- **Unresolved or ambiguous parent role:** On cross-portal imports, if the parent role is not found on the target portal or has multiple exact-name matches, the script defaults to **System Administrator** and lists the missing name or matching Role IDs in the log.
+- **Missing or prerequisite-blocked permissions:** Any permission that could not be added (or was unticked to clear a prerequisite validation error) is listed in the log to add by hand.
+- **Non-OU specific constraints:** Constraints tied to a specific Provider, Instructor, Facility, Training Item, User or Employee Relationship are skipped and listed in the log.
+- **Assigned users:** Named user lists are exported for reference only and are not imported.
+
+
 
 ## Video MP4 link
 
