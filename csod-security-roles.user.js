@@ -2140,7 +2140,7 @@ const manualNotes = [];
       if (!cell || cell.querySelector('.csr-rowlink')) continue;
       cell.appendChild(h('a', { href: '#', class: 'csr-rowlink', onclick: e => { e.preventDefault(); exportDialog('Export Role', [{ id: r.id, name: r.name }]); } }, 'Export Role'));
     }
-    if (!rows.length) console.warn('[csod-security-roles] No role rows found on Security Role Administration.');
+    if (!rows.length) console.debug('[csod-security-roles] No role rows found on Security Role Administration.');
   }
 
   function initRolePage(roleId) {
