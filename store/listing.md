@@ -2,7 +2,7 @@
 
 Everything the Chrome Web Store Developer Dashboard asks for, in the order of its tabs. Copy each field into the dashboard as it is. Text inside code blocks is ready to paste; the store shows descriptions as plain text, so they use no Markdown.
 
-The extension does eight things with one purpose, helping Cornerstone administrators copy and document what they manage:
+The extension does nine things with one purpose, helping Cornerstone administrators copy and document what they manage:
 
 - **Reports:** export, import and document Reporting 2.0 report settings.
 - **Custom emails:** export and import the custom emails of ILT sessions, curricula, materials, online training and admin emails.
@@ -22,7 +22,7 @@ A settings page (the toolbar icon, or Extension options) switches each tool on o
 - **Trader status.** The dashboard asks whether you publish as a trader (a business) under EU law. A free tool shared by an employee is usually "non-trader", but follow your company's guidance.
 - **Privacy policy URL.** Hosted on GitHub: [https://github.com/willswordsatwork/cornerstone-userscripts/blob/main/store/PRIVACY.md](https://github.com/willswordsatwork/cornerstone-userscripts/blob/main/store/PRIVACY.md) (the contact line points to the Issues page). The policy was updated for group import (effective 12 December 2026). Push it before you submit.
 - **Support contact.** The GitHub Issues page: [https://github.com/willswordsatwork/cornerstone-userscripts/issues](https://github.com/willswordsatwork/cornerstone-userscripts/issues)
-- **Summary.** The summary below now mentions playlists and curricula. manifest.json (version 2.4.0) already has it; the store takes the summary from there.
+- **Summary.** The summary below now mentions playlists and curricula. manifest.json (version 3.1.0) already has it; the store takes the summary from there.
 - **Promo tiles.** The small and marquee tiles in [images/](images/) show the name "Copy Kit for Cornerstone".
 - **Screenshots.** Five, covering reports and emails, plus one that shows where the buttons appear. The store takes at most five, so learning assignments, groups, playlists and curricula have no screenshot of their own; the description covers them. Add security roles to the list of features covered by the description rather than dedicated screenshots.
 
@@ -154,9 +154,11 @@ Save it in any of six ways, after a preview:
 - JSON: every value.
 It only reads. It never changes a curriculum.
 
+TEST EXPORT (Test Engine)
+On the Test Engine list or Questions and Answers print page, export one or multiple tests, including questions, answer choices and correct-answer indicators. Select tests across list pages and preview before saving. Choose JSON, Excel summary, HTML, CSV, Storyline 360 Excel or text import, or a CSOD Edge Import workbook. Edge Import workbooks require you to enter provider and other settings that the print report does not provide. This feature reads tests only; it does not create, edit or submit tests.
 VIDEO LINKS (Video Admin)
 
-On the Video Admin page, a "Direct video link" box under the player shows the video's MP4 and HLS links, with Open and Copy, the names it was uploaded and stored under, and when the links expire.
+On the Video Admin page, a "Direct video link" box under the player shows the video's MP4 and HLS links, with Open and Copy, the names it was uploaded and stored under, and when the links expire. On the Confirm page it also provides links to caption files.
 
 SETTINGS
 
@@ -164,7 +166,7 @@ Click the Copy Kit icon in the toolbar (or open Extension options) to switch eac
 
 PRIVACY
 
-The extension runs only on Cornerstone portals (csod.com), and only on Reporting 2.0 pages, on LMS and Email Administration pages that show the email editor, on Learning Assignment Tool pages, on group pages (Manage Groups and View Group), on learner playlist pages, on the curriculum editor and Curricula list, and on the Video Admin page. It works with your existing Cornerstone session, through the same Reporting 2.0 API, Groups API, playlist and learning requests and page requests Cornerstone's own pages use, so it can only see and change what you can already see and change. Files are saved to your own computer, and files you open to import or compare are read in your browser. Nothing is sent to the developer or to anyone else, and there is no analytics or tracking.
+The extension runs only on Cornerstone portals (csod.com), including Test Engine list and Questions and Answers print pages, and only on Reporting 2.0 pages, on LMS and Email Administration pages that show the email editor, on Learning Assignment Tool pages, on group pages (Manage Groups and View Group), on learner playlist pages, on the curriculum editor and Curricula list, and on the Video Admin page. It works with your existing Cornerstone session, through the same Reporting 2.0 API, Groups API, playlist and learning requests and page requests Cornerstone's own pages use, so it can only see and change what you can already see and change. Files are saved to your own computer, and files you open to import or compare are read in your browser. Nothing is sent to the developer or to anyone else, and there is no analytics or tracking.
 
 REQUIREMENTS
 - A Cornerstone portal. Reports need Reporting 2.0 and permission to create reports; emails need permission to edit the item's emails; assignments need access to the Learning Assignment Tool; groups need access to group administration, and importing needs permission to create groups; playlists need the playlist feature; curricula need permission to edit curricula.
@@ -282,7 +284,7 @@ Tick all three certifications:
 ### Test instructions (optional field for reviewers)
 
 ```
-The extension only works on a Cornerstone OnDemand portal, which needs a customer login, so we cannot provide test credentials. To check the code: the package holds seven plain, unminified scripts, the manifest, background.js (which registers the scripts the user has switched on) and a settings page (settings.html, settings.js, settings.css) that stores the on/off choices with chrome.storage.sync.
+The extension only works on a Cornerstone OnDemand portal, which needs a customer login, so we cannot provide test credentials. To check the code: the package holds nine plain, unminified scripts, the manifest, background.js (which registers the scripts the user has switched on) and a settings page (settings.html, settings.js, settings.css) that stores the on/off choices with chrome.storage.sync.
 - csod-report-settings-export.user.js and csod-report-settings-import.user.js run only on https://*.csod.com/Analytics/ReportBuilder/*, add three buttons (Export settings, Export recipe, Import settings) and call Cornerstone's own Reporting 2.0 API with the page's existing session.
 - csod-custom-emails.user.js runs on https://*.csod.com/LMS/* and https://*.csod.com/Email/*, returns at once unless the page contains Cornerstone's email editor, and then adds Export and Import buttons. It reads and fills the page's email form by sending the same form posts as the page's own buttons to the same address.
 - csod-learning-assignments.user.js runs on https://*.csod.com/phnx/driver.aspx* and https://*.csod.com/ui/acl-admin-ui/*, and returns at once unless the page is Manage Learning Assignments, an Assignment Summary, Manage Groups or View Group. On assignment pages it opens Assignment Summary pages from the same portal in a hidden frame, clicks their expand links, reads the text and saves a file. For groups it calls Cornerstone's own Groups API (core-group-ui-bff on the portal's api.csod.com host) with the token the group pages hold. Reads: GET groups (search and list), groups/{id}, groups/{id}/criteria, groups/{id}/includedmembers/paged, groups/{id}/excludedusers/paged, attributes, operators, ouDetails, drafts (search), groupadminsettings, and POST userDetails and users/search (name lookups). If a group cannot be read that way, it reads the View Group page in a hidden frame. Writes happen only in Import Group(s), only after the user has reviewed the checks and clicked Save as draft: POST previews (and GET previews/{id}/status) to count the new group's members, then POST drafts to save it as an unpublished draft. It never publishes, edits or deletes a group, and never edits an assignment. Compare Exports and Group Usage read only files the user chooses and send no requests.
@@ -297,3 +299,10 @@ No data leaves the user's browser except requests to that Cornerstone portal and
 - Review usually takes from a few days to a few weeks. The dashboard emails you when it is approved or rejected.
 - **To update:** raise "version" in manifest.json, run package-extension.ps1, and upload the new zip on the **Package** tab.
 - People who installed the unpacked version, or the userscripts, should remove them once they install from the store. Otherwise every button appears twice.
+
+### Version 3.1.0 release notes
+
+- Learning assignment JSON import creates a new draft for review, not a submitted assignment.
+- New Test export tool for Test Engine list and Questions and Answers print pages, with JSON, Excel, HTML, CSV, Storyline 360 and CSOD Edge Import outputs.
+- Updated permissions, tool switches, privacy disclosures and release version.
+- Verify publisher authorization, store screenshots and hosted privacy policy before submission.

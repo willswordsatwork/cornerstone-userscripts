@@ -4,8 +4,12 @@
     "name": "Report settings export",
     "description": "Export settings and Export recipe buttons in the Reporting 2.0 designer and viewer.",
     "where": "Reporting 2.0",
-    "files": ["csod-report-settings-export.user.js"],
-    "matches": ["https://*.csod.com/Analytics/ReportBuilder/*"],
+    "files": [
+      "csod-report-settings-export.user.js"
+    ],
+    "matches": [
+      "https://*.csod.com/Analytics/ReportBuilder/*"
+    ],
     "allFrames": true
   },
   {
@@ -13,8 +17,12 @@
     "name": "Report settings import",
     "description": "Import settings button: create a report from an export file, or update the open one.",
     "where": "Reporting 2.0",
-    "files": ["csod-report-settings-import.user.js"],
-    "matches": ["https://*.csod.com/Analytics/ReportBuilder/*"],
+    "files": [
+      "csod-report-settings-import.user.js"
+    ],
+    "matches": [
+      "https://*.csod.com/Analytics/ReportBuilder/*"
+    ],
     "allFrames": true
   },
   {
@@ -22,31 +30,47 @@
     "name": "Custom emails",
     "description": "Export and import custom emails on ILT sessions, curricula, online training, other learning objects and Email Administration.",
     "where": "LMS and Email Administration pages that edit custom emails",
-    "files": ["csod-custom-emails.user.js"],
-    "matches": ["https://*.csod.com/LMS/*", "https://*.csod.com/Email/*"]
+    "files": [
+      "csod-custom-emails.user.js"
+    ],
+    "matches": [
+      "https://*.csod.com/LMS/*",
+      "https://*.csod.com/Email/*"
+    ]
   },
   {
     "id": "learning-assignments",
     "name": "Learning assignments and groups",
-    "description": "Export assignment details, with each group's criteria, and export a group's criteria from its page.",
+    "description": "Export, import as drafts and compare learning assignments; export, import as drafts and compare groups; find group usage.",
     "where": "Learning Assignment Tool and group pages",
-    "files": ["csod-learning-assignments.user.js"],
-    "matches": ["https://*.csod.com/phnx/driver.aspx*", "https://*.csod.com/ui/acl-admin-ui/*"]
+    "files": [
+      "csod-learning-assignments.user.js"
+    ],
+    "matches": [
+      "https://*.csod.com/phnx/driver.aspx*",
+      "https://*.csod.com/ui/acl-admin-ui/*"
+    ]
   },
   {
     "id": "playlists",
     "name": "Playlists",
     "description": "Export playlist, Export playlists and Import playlist(s) buttons: save playlists with their items and cover images, and create new ones from a file.",
     "where": "My Playlists and playlist pages",
-    "files": ["csod-playlists.user.js"],
-    "matches": ["https://*.csod.com/ui/lms-learner-playlist/*"]
+    "files": [
+      "csod-playlists.user.js"
+    ],
+    "matches": [
+      "https://*.csod.com/ui/lms-learner-playlist/*"
+    ]
   },
   {
     "id": "curricula-export",
     "name": "Curricula export",
     "description": "Export curriculum and Export curricula buttons: the structure and rules as an admin document, outline, titles list, learner guide, Excel or JSON.",
     "where": "Curricula list and curriculum editor",
-    "files": ["csod-curricula-export.user.js"],
+    "files": [
+      "csod-curricula-export.user.js"
+    ],
     "matches": [
       "https://*.csod.com/LMS/Admin/Curricula/NewUI/*",
       "https://*.csod.com/LMS/admin/curricula/NewUI/*",
@@ -58,18 +82,40 @@
   {
     "id": "video-link",
     "name": "Video MP4 link",
-    "description": "Shows the direct MP4 and HLS links for the video on the Video Admin page.",
+    "description": "Shows MP4 and HLS video links and downloadable caption files on Video Admin pages.",
     "where": "Video Admin",
-    "files": ["csod-mp4-video-link.user.js"],
-    "matches": ["https://*.csod.com/LMS/Video/Admin/*"]
+    "files": [
+      "csod-mp4-video-link.user.js"
+    ],
+    "matches": [
+      "https://*.csod.com/LMS/Video/Admin/*"
+    ]
   },
-   {   "id": "csod-security-roles",
+  {
+    "id": "csod-security-roles",
     "name": "Security Roles",
     "description": "Export security role permissions and constraints and import them to new security roles, or to update existing ones.",
     "where": "Security Roles",
-    "files": ["csod-security-roles.user.js"],
+    "files": [
+      "csod-security-roles.user.js"
+    ],
     "matches": [
       "https://*.csod.com/Security/*",
-      "https://*.csod.com/security/*"]
-}
+      "https://*.csod.com/security/*"
+    ]
+  },
+  {
+    "id": "test-export",
+    "name": "Test export",
+    "description": "Export Test Engine questions, answer choices and answer keys to JSON, Excel, HTML, CSV, Storyline 360 or CSOD Edge Import workbooks.",
+    "where": "Test Engine list and Questions and Answers print report",
+    "files": [
+      "csod-test-export.user.js"
+    ],
+    "matches": [
+      "https://*.csod.com/Evaluations/Tests/NewUI/*",
+      "https://*.csod.com/reports/TestQuestionsAnswers.aspx*",
+      "https://*.csod.com/Reports/TestQuestionsAnswers.aspx*"
+    ]
+  }
 ]

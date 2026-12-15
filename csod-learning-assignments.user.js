@@ -3,7 +3,7 @@
 // @namespace    report-settings-toolkit
 // @homepageURL  https://github.com/willswordsatwork/cornerstone-userscripts
 // @supportURL   https://github.com/willswordsatwork/cornerstone-userscripts/issues
-// @version      1.18.0
+// @version      1.19.0
 // @description  Adds an "Export assignment details" button to Learning Assignment Tool pages. On an Assignment Summary or a draft assignment editor page it exports that assignment; on Manage Learning Assignments it exports every published or draft assignment you tick. Saves a JSON file, a readable HTML document, an Excel summary, or any of them, compares two saved exports, and shows which assignments use each group; describing each assignment's training, options, schedule, user criteria (with each group's own criteria), removal and re-assignment settings and modification history. On a group's page it adds "Export Group" for that group alone. On Manage Groups, each row's Row Actions menu gets "Export Group", "Export Groups" exports several groups at once, and "Import Group(s)" saves a new group from an exported file as a draft through the Groups API.
 // @match        https://*.csod.com/phnx/driver.aspx*
 // @match        https://*.csod.com/ui/acl-admin-ui/*
@@ -68,7 +68,7 @@
 
   const FORMAT = 'csod-learning-assignment-details';
   const FORMAT_VERSION = 1;
-  const SCRIPT_VERSION = '1.17.2';   // keep in step with @version; shown in exports to spot an old copy
+  const SCRIPT_VERSION = '1.19.0' // keep in step with @version; shown in exports to spot an old copy
   const SEL_KEY = 'csod-la-selected';
 
   const ROUTE_LIST = 'learning/enrolltraining/enrolltrainingmanagement';
@@ -535,11 +535,9 @@
       const end = wizardNextBtn(d) || d.querySelector('a.scrollup');
       const sec = build(tokens(d, null, end, rootOf(d)));
       const CARD_LABEL = /^(ID|Type|Username|Status|Manager|Provider|Current Version|Training Hours|Price|Parent|Owner|Include Subordinates)$/i;
+      const realLink = it => !!(it.link && !/^javascript:/i.test(it.link));
       return (sec.items || []).filter(it =>
-        it.title &&
-        (it.link || it.fields.some(f => CARD_LABEL.test(f.label))));
-
-
+        it.title && (realLink(it) || it.fields.some(f => CARD_LABEL.test(f.label))));
     };
     const items = read();
     const seen = new Set(items.map(i => i.link + '|' + i.title));
@@ -570,6 +568,7 @@
     }
     return items;
   }
+
 
   // Walk Setup -> Options -> Schedule -> Users -> Confirm in the hidden frame without saving or submitting,
   // capturing training cards on Step 1 and user/group criteria cards on Step 4 along the way.
@@ -686,6 +685,656 @@
     return a;
   }
 
+  // ---------------------------------------------------------------- Import assignment (as draft)
+
+  const DETAIL_NEW_URL = '/phnx/driver.aspx?routename=Learning/EnrollTraining/EnrollTrainingDetail';
+
+  function isCornerstoneBusy(d) {
+    const w = d && d.querySelector('.modal_wait');
+    if (!w) return false;
+    const cs = d.defaultView && d.defaultView.getComputedStyle(w);
+    return !!(cs && cs.display !== 'none' && cs.visibility !== 'hidden');
+  }
+
+  // Wait for Cornerstone's "Please Wait" overlay (.modal_wait) to finish after an autopostback.
+  async function waitIdle(ctx, stop, ms) {
+    await sleep(250);
+    await waitFor(ctx, d => d.readyState === 'complete' && !isCornerstoneBusy(d), ms || 30000, stop);
+    await sleep(300);
+  }
+
+  function setInputVal(inp, val) {
+    if (!inp) return;
+    const doc = inp.ownerDocument;
+    const win = doc.defaultView || window;
+    if (win.jQuery) {
+      try {
+        win.jQuery(inp).trigger('focus').val(val).trigger('input').trigger('keyup').trigger('change').trigger('blur');
+      } catch (e) { /* fallback below */ }
+    } else {
+      const proto = inp.tagName === 'TEXTAREA' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value');
+      inp.focus();
+      if (setter && setter.set) setter.set.call(inp, val);
+      else inp.value = val;
+      inp.dispatchEvent(new win.Event('input', { bubbles: true }));
+      inp.dispatchEvent(new win.Event('change', { bubbles: true }));
+      inp.dispatchEvent(new win.Event('blur', { bubbles: true }));
+    }
+    const buf = win.pageHandler && win.pageHandler.ChangeBuffer;
+    if (buf && typeof buf.add === 'function') {
+      const div5 = inp.closest('div5[id]');
+      const ctlId = (div5 && div5.id) || (inp.id ? inp.id.replace(/(_508|_inp)$/, '') : '');
+      const hasIt = Array.isArray(buf.items) && buf.items.some(x => x && x.id === ctlId && x.value === val);
+      if (ctlId && !hasIt) {
+        try { buf.add(ctlId, 'V', val, false); } catch (e) { /* ignore */ }
+      }
+    }
+  }
+
+  async function clickNextWizardStep(ctx, stop, progress, stepLabel, targetTest) {
+    const d = ctx.doc();
+    const nextBtn = wizardNextBtn(d);
+    if (!nextBtn) throw new Error('Could not find the Next button on ' + stepLabel + '.');
+    progress('Moving past ' + stepLabel + '…');
+    nextBtn.click();
+    const moved = await waitFor(ctx, doc => {
+      if (doc.readyState !== 'complete') return false;
+      if (isCornerstoneBusy(doc)) return false;
+      return targetTest(doc);
+    }, 25000, stop);
+    if (!moved) throw new Error('Cornerstone did not advance past ' + stepLabel + ' (a required field may be missing).');
+    await sleep(400);
+  }
+
+  function openFlyoutEl(doc) {
+    return doc && doc.querySelector('.cr-flyout-wrapper.open .cr-flyout.active, .cr-flyout.active');
+  }
+
+  async function selectTrainingInWizard(ctx, items, stop, progress, log) {
+    if (!items || !items.length) return;
+    const d = ctx.doc();
+    const openBtn = Array.from(d.querySelectorAll('a[ct="Button"], button.cso-btn, a.cso-btn'))
+      .find(b => /^(Select|Add) Training$/i.test(clean(b.textContent) || clean(b.getAttribute('title'))));
+    if (!openBtn) {
+      log.todo.push('Add training by hand (could not find the Select/Add Training button): ' + items.map(i => i.title).join(', '));
+      return;
+    }
+    openBtn.click();
+    const fly = await waitFor(ctx, doc => openFlyoutEl(doc), 15000, stop);
+    if (!fly) {
+      log.todo.push('Add training by hand (the Training picker did not open): ' + items.map(i => i.title).join(', '));
+      return;
+    }
+    await waitIdle(ctx, stop);
+
+    const norm = s => clean(s).toLowerCase();
+    const loIdOf = url => ((String(url || '').match(/[?&]loId=([^&]+)/i) || [])[1] || '').toLowerCase();
+    let picked = 0;
+
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it.title) continue;
+      const wantId = loIdOf(it.link);
+      progress('Searching training ' + (i + 1) + ' of ' + items.length + ': ' + it.title);
+      const findTrSearch = doc => {
+        const b = openFlyoutEl(doc);
+        if (!b) return { inp: null, go: null };
+        const inp = b.querySelector('input[data-tag="et-training-searchbox"], input[ct="SearchBox"], input[data-tag*="Search" i], .cso-input-outer.search input');
+        const go = b.querySelector('[data-tag="searchbox-icon-et-training-searchbox"], a.c-srch-lnk, [data-tag*="searchbox-icon" i]');
+        return { inp, go };
+      };
+      await waitFor(ctx, doc => !isCornerstoneBusy(doc) && !!findTrSearch(doc).inp, 15000, stop);
+      const { inp, go } = findTrSearch(ctx.doc());
+      if (!inp) {
+        log.todo.push('Add training by hand (search box not recognized): ' + it.title);
+        continue;
+      }
+      setInputVal(inp, it.title);
+      await sleep(200);
+      const win = inp.ownerDocument.defaultView || window;
+      if (go) {
+        if (win.jQuery) win.jQuery(go).trigger('click');
+        else go.click();
+      } else {
+        if (win.jQuery) win.jQuery(inp).trigger(win.jQuery.Event('keypress', { which: 13, keyCode: 13 }));
+        else inp.dispatchEvent(new win.KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+      }
+      await sleep(600);
+      await waitIdle(ctx, stop, 20000);
+      await waitFor(ctx, doc => {
+        const b = openFlyoutEl(doc);
+        if (!b || isCornerstoneBusy(doc)) return false;
+        const txt = norm(b.textContent);
+        return txt.includes(norm(it.title)) || /no (results|training|records) found/i.test(txt);
+      }, 15000, stop);
+
+
+
+
+      const curBox = openFlyoutEl(ctx.doc());
+      const cbs = curBox ? Array.from(curBox.querySelectorAll('input[type="checkbox"]'))
+        .filter(cb => !cb.disabled && !cb.closest('.cso-dropdown-cont, .csod-dropdown-cont')) : [];
+      const rowOf = cb => cb.closest('li, tr, .c-bdr-solid') || cb.parentElement;
+      const rows = cbs.map(cb => ({ cb, row: rowOf(cb) })).filter(x => x.row);
+
+      let hit = null;
+      if (wantId) {
+        hit = rows.find(x => Array.from(x.row.querySelectorAll('a[href]')).some(a => loIdOf(a.href) === wantId)) || null;
+      }
+      if (!hit) {
+        const titleHits = rows.filter(x => {
+          const aria = clean(x.cb.getAttribute('aria-label') || '');
+          const nameEl = x.row.querySelector('[data-tag*="Title" i], [data-tag*="Name" i], a.clsHyperlink, .cso-text-large, .cso-text-bold');
+          const t = nameEl ? clean(nameEl.textContent) : '';
+          return norm(aria) === norm(it.title) || norm(t) === norm(it.title) || norm(x.row.textContent).includes(norm(it.title));
+        });
+        hit = titleHits.length === 1 ? titleHits[0]
+          : (titleHits.find(x => it.type && norm(x.row.textContent).includes(norm(it.type))) || titleHits[0] || null);
+      }
+      if (!hit) {
+        const sample = rows.slice(0, 3).map(x => clean(x.cb.getAttribute('aria-label') || x.row.textContent).slice(0, 35)).join(' | ');
+        log.todo.push('Add training by hand (not found; ' + rows.length + ' checkbox(es): ' + sample + '): ' + it.title);
+        continue;
+      }
+
+      if (!hit.cb.checked) {
+        hit.cb.click();
+        await sleep(500);
+        await waitIdle(ctx, stop, 20000);
+      }
+      picked++;
+      log.done.push('Training: ' + it.title);
+    }
+
+    const finalBox = openFlyoutEl(ctx.doc());
+    const selBtn = finalBox && Array.from(finalBox.querySelectorAll('a[ct="Button"], button.cso-btn, a.cso-btn'))
+      .find(b => /^(Select|Add|Done)$/i.test(clean(b.textContent) || clean(b.getAttribute('title'))));
+    const cancelLink = finalBox && Array.from(finalBox.querySelectorAll('a.cso-hyper-link')).find(a => /^Cancel$/i.test(clean(a.textContent)));
+    if (picked && selBtn) {
+      selBtn.click();
+      await waitFor(ctx, doc => !openFlyoutEl(doc), 15000, stop);
+      await waitFor(ctx, doc => {
+        if (isCornerstoneBusy(doc)) return false;
+        const root = doc.querySelector('.cr-page-content, .csod-page-container') || doc.body;
+        return Array.from(root.querySelectorAll('.c-bdr-solid a.clsHyperlink, .c-bdr-solid span.cso-text-large.cso-text-bold'))
+          .some(el => !el.closest('.cr-flyout-wrapper'));
+      }, 15000, stop);
+      await waitIdle(ctx, stop);
+    } else if (cancelLink) {
+
+      cancelLink.click();
+      await waitFor(ctx, doc => !openFlyoutEl(doc), 10000, stop);
+    }
+  }
+
+
+  function parseUserCriterion(it) {
+    const rawType = clean(it.type || fieldVal(it.fields, 'Type'));
+    const ref = clean(fieldVal(it.fields, 'ID'));
+    const username = clean(fieldVal(it.fields, 'Username'));
+    let name = clean(it.title || '');
+    let ouType = rawType;
+    const m = name.match(/^All users in ([^:]+):\s*(.+)$/i);
+    if (m) {
+      if (!ouType) ouType = clean(m[1]);
+      name = clean(m[2]);
+    }
+    if (/^user$/i.test(ouType)) ouType = 'Users';
+    return {
+      ouType: ouType || 'Group',
+      name,
+      ref: ref && ref !== 'N/A' ? ref : '',
+      username: username && username !== 'N/A' ? username : ''
+    };
+  }
+
+  async function selectUsersInWizard(ctx, items, stop, progress, log) {
+    if (!items || !items.length) return;
+    const d = ctx.doc();
+    const openBtn = d.querySelector('a[title="Select Users"]') ||
+      Array.from(d.querySelectorAll('a[ct="Button"], button.cso-btn')).find(b => /^Select Users$/i.test(clean(b.textContent)));
+    if (!openBtn) {
+      log.todo.push('Add user criteria by hand (could not find Select Users button).');
+      return;
+    }
+    openBtn.click();
+    const fly = await waitFor(ctx, doc => openFlyoutEl(doc) && tag(doc, 'OUTypeDropdown'), 15000, stop);
+    if (!fly) {
+      log.todo.push('Add user criteria by hand (Select Users picker did not open).');
+      return;
+    }
+    await waitIdle(ctx, stop);
+
+    const parsed = items.map(parseUserCriterion);
+    const byType = new Map();
+    parsed.forEach(c => {
+      if (!byType.has(c.ouType)) byType.set(c.ouType, []);
+      byType.get(c.ouType).push(c);
+    });
+
+    let picked = 0;
+    const norm = s => clean(s).toLowerCase();
+    const findSearch = (doc, isUsers) => {
+      const b = openFlyoutEl(doc);
+      if (!b) return { inp: null, go: null };
+      if (isUsers) {
+        const uInp = b.querySelector('[data-tag="SearchByNameSearchbox"]');
+        const uGo = b.querySelector('[data-tag="searchbox-icon-SearchByNameSearchbox"]');
+        if (uInp) return { inp: uInp, go: uGo };
+      }
+      const inp = b.querySelector('[data-tag="SearchByTitleSearchBox"], [data-tag="SearchByNameSearchbox"], input[ct="SearchBox"], input[data-tag*="Search" i], .cso-input-outer.search input, .search input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"])');
+      const go = b.querySelector('[data-tag="searchbox-icon-SearchByTitleSearchBox"], [data-tag="searchbox-icon-SearchByNameSearchbox"], a.c-srch-lnk, [data-tag*="searchbox-icon" i], button[aria-label*="Search" i]');
+      return { inp, go };
+    };
+
+    const rowCheckbox = row => row.querySelector('[data-tag="SelectItemCheckbox"], input[type="checkbox"]');
+    const getRows = doc => {
+      const b = openFlyoutEl(doc);
+      if (!b) return [];
+      const ouRows = Array.from(b.querySelectorAll('ul li')).filter(li => li.querySelector('[data-tag="SelectItemCheckbox"]'));
+      if (ouRows.length) return ouRows;
+      return Array.from(b.querySelectorAll('input[type="checkbox"]'))
+        .filter(cb => !cb.disabled && !cb.closest('.cso-dropdown-cont, .csod-dropdown-cont'))
+        .map(cb => cb.closest('li, tr, .c-bdr-solid') || cb.parentElement)
+        .filter((row, idx, arr) => row && arr.indexOf(row) === idx);
+    };
+    const rowName = row => {
+      const el = row.querySelector('[data-tag="OrgUnitName"], [data-tag*="Name" i], .cso-text-large, .cso-text-bold');
+      if (el) return clean(el.textContent);
+      const cb = rowCheckbox(row);
+      return clean((cb && cb.getAttribute('aria-label')) || row.textContent);
+    };
+    const matchRow = (rows, c) => {
+      if (c.username) {
+        const byUser = rows.find(r => norm(r.textContent).includes(norm(c.username)));
+        if (byUser) return byUser;
+      }
+      if (c.ref) {
+        const byId = rows.find(r => {
+          const idEl = r.querySelector('[data-tag="OuIdValue"]');
+          return idEl ? norm(idEl.textContent) === norm(c.ref) : norm(r.textContent).includes(norm(c.ref));
+        });
+        if (byId) return byId;
+      }
+      const byName = rows.filter(r => norm(rowName(r)) === norm(c.name));
+      if (byName.length === 1) return byName[0];
+      const byText = rows.filter(r => norm(r.textContent).includes(norm(c.name)));
+      return byText.length === 1 ? byText[0] : null;
+    };
+
+    for (const [ouType, list] of byType) {
+      const ddlBtn = tag(ctx.doc(), 'dropdownlist-OUTypeDropdown');
+      const ddlMenu = tag(ctx.doc(), 'dropdownlist-items-outer-OUTypeDropdown');
+      const curType = ddlBtn ? clean(ddlBtn.textContent) : '';
+      if (norm(curType) !== norm(ouType)) {
+        const opt = ddlMenu && Array.from(ddlMenu.querySelectorAll('a[role="option"]'))
+          .find(a => norm(a.getAttribute('title') || a.textContent) === norm(ouType));
+        if (!opt) {
+          list.forEach(c => log.todo.push('Add user criterion by hand (type "' + ouType + '" not in picker): ' + c.name));
+          continue;
+        }
+        if (ddlBtn) ddlBtn.click();
+        await sleep(200);
+        opt.click();
+        await sleep(600);
+        await waitIdle(ctx, stop);
+        const isUsers = norm(ouType) === 'users';
+        await waitFor(ctx, doc => {
+          if (isCornerstoneBusy(doc)) return false;
+          const b = tag(doc, 'dropdownlist-OUTypeDropdown');
+          return b && norm(b.textContent) === norm(ouType) && !!findSearch(doc, isUsers).inp;
+        }, 12000, stop);
+        await sleep(300);
+      }
+
+      const isUsers = norm(ouType) === 'users';
+      for (const c of list) {
+        progress('Searching ' + ouType + ': ' + c.name);
+        await waitFor(ctx, doc => !isCornerstoneBusy(doc) && !!findSearch(doc, isUsers).inp, 10000, stop);
+        const { inp, go } = findSearch(ctx.doc(), isUsers);
+        if (!inp) {
+          log.todo.push('Add ' + ouType + ' by hand (search box missing): ' + c.name);
+          continue;
+        }
+        const prevSig = getRows(ctx.doc()).map(rowName).join('|');
+        setInputVal(inp, c.name);
+        await sleep(150);
+        const win = inp.ownerDocument.defaultView || window;
+        if (go) {
+          if (win.jQuery) win.jQuery(go).trigger('click');
+          else go.click();
+        } else {
+          if (win.jQuery) win.jQuery(inp).trigger(win.jQuery.Event('keypress', { which: 13, keyCode: 13 }));
+          else inp.dispatchEvent(new win.KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+        }
+        await sleep(600);
+        await waitIdle(ctx, stop);
+        await waitFor(ctx, doc => {
+          if (isCornerstoneBusy(doc)) return false;
+          const r = getRows(doc);
+          if (matchRow(r, c)) return true;
+          const sig = r.map(rowName).join('|');
+          return sig !== prevSig && r.length > 0;
+        }, 15000, stop);
+
+        const rows = getRows(ctx.doc());
+        const hit = matchRow(rows, c);
+        if (!hit) {
+          const sample = rows.slice(0, 2).map(rowName).filter(Boolean).join(' | ');
+          log.todo.push('Add ' + ouType + ' by hand (not found or ambiguous; ' + rows.length + ' row(s)' +
+            (sample ? ': ' + sample : '') + '): ' + c.name + (c.ref ? ' [' + c.ref + ']' : ''));
+          continue;
+        }
+        const cb = rowCheckbox(hit);
+        if (cb && !cb.checked) {
+          cb.click();
+          await sleep(400);
+          await waitIdle(ctx, stop);
+        }
+        picked++;
+        log.done.push(ouType + ': ' + c.name);
+      }
+    }
+
+
+    const step4CardTitles = doc => {
+      const root = doc.querySelector('.cr-page-content, .csod-page-container') || doc.body;
+      return Array.from(root.querySelectorAll('.c-bdr-solid a.clsHyperlink.cso-text-large, .c-bdr-solid span.cso-text-large.cso-text-bold'))
+        .filter(el => !el.closest('.cr-flyout-wrapper'))
+        .map(el => clean(el.textContent))
+        .filter(t => t && !/^(Select Users|Upload Users)$/i.test(t));
+    };
+
+    const finalBox = openFlyoutEl(ctx.doc());
+    const selBtn = finalBox && (finalBox.querySelector('a[title="Select"]') ||
+      Array.from(finalBox.querySelectorAll('a[ct="Button"], button.cso-btn, a.cso-btn')).find(b => /^Select$/i.test(clean(b.textContent))));
+    const cancelLink = finalBox && Array.from(finalBox.querySelectorAll('a.cso-hyper-link')).find(a => /^Cancel$/i.test(clean(a.textContent)));
+    if (picked && selBtn) {
+      const beforeCards = step4CardTitles(ctx.doc()).length;
+      selBtn.click();
+      await waitFor(ctx, doc => !openFlyoutEl(doc), 15000, stop);
+      const addedOnPage = await waitFor(ctx, doc => !isCornerstoneBusy(doc) && step4CardTitles(doc).length > beforeCards, 12000, stop);
+      await waitIdle(ctx, stop);
+      await sleep(600);
+      if (!addedOnPage) {
+        log.todo.push('Verify user criteria in the draft (selected in picker, but no user/group card appeared on Step 4 before Save Draft).');
+      }
+    } else if (cancelLink) {
+      cancelLink.click();
+      await waitFor(ctx, doc => !openFlyoutEl(doc), 10000, stop);
+    }
+  }
+
+
+    async function setDueDateInWizard(ctx, due, stop, log) {
+    const raw = clean(due);
+    if (!raw || /^no due date$/i.test(raw)) return;
+
+    const m = raw.match(/\b(\d{1,2}\/\d{1,2}\/\d{4})\b/);
+    if (!m) {
+      log.todo.push('Set Due Date in the draft (source: ' + raw + ').');
+      return;
+    }
+
+    const dateStr = m[1];
+    const parts = dateStr.split('/').map(Number);
+    const parsed = new Date(parts[2], parts[0] - 1, parts[1]);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (!isNaN(parsed.getTime()) && parsed < today) {
+      log.todo.push('Set a future Due Date in the draft (source date ' + dateStr + ' is in the past).');
+      return;
+    }
+
+    const d = ctx.doc();
+    const specRadio = Array.from(d.querySelectorAll('input[name="trainingDueTypeRadioGroup"]'))
+      .find(r => /^specific date$/i.test(clean(r.getAttribute('aria-label'))));
+    if (!specRadio) {
+      log.todo.push('Set Due Date in the draft (could not find Specific date option; source: ' + raw + ').');
+      return;
+    }
+
+    const findDateInput = doc => {
+      const root = doc.querySelector('.cr-page-content, .csod-page-container') || doc.body;
+      const radios = Array.from(root.querySelectorAll('input[name="trainingDueTypeRadioGroup"]'));
+      const anchor = radios[radios.length - 1] || null;
+      const vis = el => {
+        if (!el || el.getClientRects().length === 0) return false;
+        const cs = doc.defaultView && doc.defaultView.getComputedStyle(el);
+        return !!(cs && cs.display !== 'none' && cs.visibility !== 'hidden');
+      };
+      const pickers = Array.from(root.querySelectorAll('input[rel="cso-datepicker"]')).filter(vis);
+      if (anchor) {
+        const afterAnchor = pickers.find(p => after(p, anchor));
+        if (afterAnchor) return afterAnchor;
+      }
+      return pickers[pickers.length - 1] || null;
+    };
+
+    if (!specRadio.checked) {
+      specRadio.click();
+      await sleep(500);
+      await waitIdle(ctx, stop);
+    }
+
+    const dateInp = await waitFor(ctx, doc => !isCornerstoneBusy(doc) && findDateInput(doc), 10000, stop);
+    if (!dateInp) {
+      log.todo.push('Set Due Date in the draft (date box did not appear; source: ' + dateStr + ').');
+      return;
+    }
+
+    setInputVal(dateInp, dateStr);
+    await sleep(300);
+    log.done.push('Due Date: ' + dateStr);
+  }
+
+
+  async function importAssignmentDraft(a, newTitle, stop, progress) {
+    const log = { done: [], todo: [] };
+    progress('Opening blank Create Assignment page…');
+    const ctx = await openFrame(location.origin + DETAIL_NEW_URL, stop, d => isDetailPage(d) && d.readyState === 'complete', 'Create Assignment');
+    try {
+      // ----- Step 1: Setup
+      progress('Filling Setup…');
+      const d1 = ctx.doc();
+      const srcType = factOf(a, 'Type') || fieldVal(a.sections && a.sections.options && a.sections.options.fields, 'Type');
+      const isDynamic = /dynamic/i.test(srcType);
+      if (isDynamic) {
+        const dyn = Array.from(d1.querySelectorAll('input[name="enrollmentType"]'))
+          .find(r => /dynamic/i.test(r.getAttribute('aria-label') || ''));
+        if (dyn && !dyn.checked) { dyn.click(); await waitIdle(ctx, stop); }
+        log.todo.push('Dynamic assignment: verify recurrence, processing frequency and removal/re-assignment settings in the draft.');
+      }
+      const setupItems = (a.sections && a.sections.setup && a.sections.setup.items) || [];
+      await selectTrainingInWizard(ctx, setupItems, stop, progress, log);
+
+      await sleep(700);
+      await waitIdle(ctx, stop);
+      const d1b = ctx.doc();
+      const root1 = d1b.querySelector('.cr-page-content, .csod-page-container') || d1b.body;
+      const inStep1 = el => !!(el && !el.closest('.cr-flyout-wrapper, .cso-dropdown-cont, .csod-dropdown-cont') && el.getClientRects().length > 0);
+      const labelFor = re => {
+        const lab = Array.from(root1.querySelectorAll('label[for]')).find(l => inStep1(l) && re.test(clean(l.textContent)));
+        const target = lab ? d1b.getElementById(lab.htmlFor) : null;
+        return inStep1(target) ? target : null;
+      };
+      const visTexts = Array.from(root1.querySelectorAll('input[type="text"], input:not([type])'))
+        .filter(i => inStep1(i) && i.getAttribute('ct') !== 'SearchBox' && !i.closest('.search'));
+      const titleInp = d1b.querySelector('input[aria-label="Assignment Title"]') ||
+        labelFor(/assignment title/i) || labelFor(/^title\b/i) ||
+        visTexts.find(i => /title/i.test((i.getAttribute('aria-label') || '') + ' ' + (i.getAttribute('placeholder') || ''))) ||
+        visTexts[0] || null;
+      if (titleInp) {
+        setInputVal(titleInp, newTitle);
+        log.done.push('Title: ' + newTitle);
+      } else {
+        log.todo.push('Set Assignment Title by hand: ' + newTitle);
+      }
+
+      if (a.description) {
+        const descInp = labelFor(/description/i) || Array.from(root1.querySelectorAll('textarea')).find(inStep1) || null;
+        if (descInp) { setInputVal(descInp, a.description); log.done.push('Description set'); }
+        else log.todo.push('Set Description by hand.');
+      }
+      await sleep(300);
+
+      // Verify Title is still in Cornerstone's ChangeBuffer right before clicking Next.
+      const ph1 = d1b.defaultView && d1b.defaultView.pageHandler;
+      const buf = ph1 && ph1.ChangeBuffer;
+      if (titleInp && buf && typeof buf.add === 'function') {
+        const div5 = titleInp.closest('div5[id]');
+        const tId = (div5 && div5.id) || (titleInp.id ? titleInp.id.replace(/_508$/, '') : '');
+        const hasTitle = Array.isArray(buf.items) && buf.items.some(x => x && x.id === tId);
+        if (tId && !hasTitle) buf.add(tId, 'V', newTitle, false);
+      }
+      await clickNextWizardStep(ctx, stop, progress, 'Setup',
+        doc => !!(doc.querySelector('input[name="transcriptStatus"]') || tag(doc, 'et-options-next')));
+
+
+
+      // ----- Step 2: Options
+      progress('Filling Options…');
+      const d2 = ctx.doc();
+      const optFields = (a.sections && a.sections.options && a.sections.options.fields) || [];
+      const wf = fieldVal(optFields, 'Training Assignment Workflow') || fieldVal(optFields, 'Assignment Type');
+      if (wf) {
+        const radio = Array.from(d2.querySelectorAll('input[name="transcriptStatus"]'))
+          .find(r => clean(r.getAttribute('aria-label')).toLowerCase() === wf.toLowerCase());
+        if (radio) {
+          if (!radio.checked) { radio.click(); await waitIdle(ctx, stop); }
+          log.done.push('Workflow: ' + wf);
+        } else {
+          log.todo.push('Set Training Assignment Workflow by hand: ' + wf);
+        }
+      }
+      const emails = fieldVal(optFields, 'Emails') || fieldVal(optFields, 'Email Settings');
+      if (emails && !/training specific emails/i.test(emails)) {
+        log.todo.push('Check Email Settings in the draft (source used: ' + emails + ').');
+      }
+      await clickNextWizardStep(ctx, stop, progress, 'Options',
+      doc => !!(doc.querySelector('input[name^="ProcessingSchedule"]') || tag(doc, 'et-schedule-next')));
+
+
+      // ----- Step 3: Schedule
+      progress('Filling Schedule…');
+      const schedFields = (a.sections && a.sections.schedule && a.sections.schedule.fields) || [];
+      const due = fieldVal(schedFields, 'Due Date') || fieldVal(schedFields, 'Training Due Date');
+      const start = fieldVal(schedFields, 'Training Start Date');
+      if (start) log.todo.push('Verify Training Start Date in the draft (source: ' + start + ').');
+      await setDueDateInWizard(ctx, due, stop, log);
+      await clickNextWizardStep(ctx, stop, progress, 'Schedule',
+        doc => !!(doc.querySelector('a[title="Select Users"]') || tag(doc, 'et-users-next')));
+
+
+      // ----- Step 4: Users
+      progress('Filling Users…');
+          const userItems = ((a.sections && a.sections.users && a.sections.users.items) || [])
+      .filter(it => it.title && !/^(Select Users|Upload Users)$/i.test(clean(it.title)));
+      await selectUsersInWizard(ctx, userItems, stop, progress, log);
+
+      const userFields = (a.sections && a.sections.users && a.sections.users.fields) || [];
+      const newOcc = fieldVal(userFields, 'Assign New Occurrence');
+      if (/^(yes|on|true)$/i.test(newOcc)) {
+        const occCb = ctx.doc().querySelector('input[aria-label="Enable Assign New Occurrence"]');
+        if (occCb && !occCb.checked) { occCb.click(); await waitIdle(ctx, stop); log.done.push('Assign New Occurrence: On'); }
+      }
+
+      // ----- Save Draft (never Submit)
+      progress('Saving Draft…');
+      const saveDraft = Array.from(ctx.doc().querySelectorAll('a.cso-hyper-link, a[ct="Button"], button'))
+        .find(el => /^Save Draft$/i.test(clean(el.textContent)));
+      if (!saveDraft) throw new Error('Could not find the Save Draft button.');
+      saveDraft.click();
+      await waitIdle(ctx, stop, 30000);
+      await sleep(1000);
+      return log;
+    } catch (e) {
+      if (e.cancelled) throw e;
+      const d = ctx.doc();
+      const vis = x => {
+        if (!x || x.getClientRects().length === 0) return false;
+        const cs = d.defaultView && d.defaultView.getComputedStyle(x);
+        return !!(cs && cs.display !== 'none' && cs.visibility !== 'hidden');
+      };
+      const errs = d ? Array.from(d.querySelectorAll('[role="alert"], .cso-error, .c-err, .text-danger, .c-color-red'))
+        .filter(vis).map(x => clean(x.textContent)).filter(Boolean).slice(0, 4) : [];
+      const curNext = d && wizardNextBtn(d);
+      const stepTag = curNext ? (curNext.getAttribute('data-tag') || clean(curNext.textContent)) : 'none';
+      const details = [
+        e.message || String(e),
+        'Current step button: ' + stepTag,
+        errs.length ? 'Visible errors: ' + errs.join(' | ') : 'Visible errors: none',
+        log.done.length ? 'Done: ' + log.done.join('; ') : '',
+        log.todo.length ? 'Skipped: ' + log.todo.join('; ') : ''
+      ].filter(Boolean).join('\n');
+      throw new Error(details);
+    } finally {
+      ctx.close();
+    }
+
+  }
+
+  async function importAssignmentDialog() {
+    let file;
+    try { file = await pickJsonFile(); } catch (e) {
+      dialog('Could not use that file', [el('p', { textContent: e.message })], [{ text: 'Close' }]);
+      return;
+    }
+    const d = file.data;
+    if (!d || d.format !== FORMAT || !Array.isArray(d.assignments) || !d.assignments.length) {
+      dialog('Could not use that file', [el('p', { textContent: 'Choose a JSON file saved by "Export assignment details".' })], [{ text: 'Close' }]);
+      return;
+    }
+    const list = d.assignments;
+    const sel = el('select', { style: 'width:100%;padding:4px' });
+    list.forEach((a, i) => sel.append(el('option', { value: String(i), textContent: (a.title || 'Untitled') + (a.id ? ' [' + a.id + ']' : '') })));
+    const title = el('input', { type: 'text', maxLength: 200, style: 'width:100%;padding:4px' });
+    const summary = el('div', { className: 'small', style: 'color:#525252;margin-top:4px' });
+    const warn = el('div', { className: 'csod-la-warn', style: 'display:none' });
+    const fill = () => {
+      const a = list[+sel.value];
+      title.value = ((a.title || 'Imported Assignment') + ' (copy)').slice(0, 200);
+      const tCount = ((a.sections && a.sections.setup && a.sections.setup.items) || []).length;
+      const uCount = ((a.sections && a.sections.users && a.sections.users.items) || []).length;
+      const type = factOf(a, 'Type') || 'Standard';
+      summary.textContent = 'Type: ' + type + ' · ' + tCount + ' training item' + (tCount === 1 ? '' : 's') + ' · ' + uCount + ' user criteri' + (uCount === 1 ? 'on' : 'a') + '.';
+      warn.style.display = 'none';
+    };
+    sel.addEventListener('change', fill);
+    fill();
+    const row = (label, input) => el('label', { style: 'display:block' }, el('b', { textContent: label }), input);
+    dialog('Import assignment as draft', [
+      el('p', { textContent: 'From "' + file.name + '". The script opens Create Assignment in the background, fills Setup, Options, Schedule and Users, and clicks Save Draft. It never submits the assignment.' }),
+      list.length > 1 ? row('Assignment (' + list.length + ' in this file)', sel) : null,
+      summary,
+      row('New Assignment Title', title),
+      warn
+    ].filter(Boolean), [
+      { text: 'Cancel', secondary: true },
+      { text: 'Import as Draft', onClick: close => {
+        const t = clean(title.value);
+        if (!t) { warn.textContent = 'Enter a title for the new draft.'; warn.style.display = ''; return; }
+        const chosen = list[+sel.value];
+        close();
+        run(async (progress, stop) => {
+          const res = await importAssignmentDraft(chosen, t, stop, progress);
+          const body = [
+            el('p', { textContent: 'Saved draft "' + t + '". Reload Manage Learning Assignments to open, review and submit it.' })
+          ];
+          if (res.done.length) {
+            body.push(el('p', { className: 'csod-la-ph', textContent: 'Set automatically' }),
+              el('ul', { className: 'csod-la-todo' }, ...res.done.map(x => el('li', { textContent: x }))));
+          }
+          if (res.todo.length) {
+            body.push(el('p', { className: 'csod-la-ph', textContent: 'Finish or verify in the draft' }),
+              el('ul', { className: 'csod-la-todo' }, ...res.todo.map(x => el('li', { className: 'csod-la-mark warn', textContent: x }))));
+          }
+          dialog('Draft assignment created', body, [{ text: 'Close' }]);
+        }, false);
+      } }
+    ]);
+  }
 
 
   // ---------------------------------------------------------------- loading pages
@@ -2309,11 +2958,13 @@
       setSelection({});
       document.querySelectorAll('.csod-la-pick input').forEach(b => { b.checked = false; });
     });
+    const imp = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Import Assignment' });
+    imp.addEventListener('click', () => { if (!busy) importAssignmentDialog(); });
     const cmp = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Compare Exports' });
     cmp.addEventListener('click', () => { if (!busy) compareDialog(); });
     const use = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Group Usage' });
     use.addEventListener('click', () => { if (!busy) groupUsageDialog(null); });
-    const bar = el('div', { className: 'csod-la-bar' }, exp, all, none, cmp, use, countEl, statusEl, skipBtn, cancelBtn);
+    const bar = el('div', { className: 'csod-la-bar' }, exp, imp, all, none, cmp, use, countEl, statusEl, skipBtn, cancelBtn);
     placeBar(bar);
     refreshCount();
     decorateRows();

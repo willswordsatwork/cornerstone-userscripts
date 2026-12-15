@@ -7,7 +7,7 @@ Userscripts that copy and document Cornerstone settings through files: two for R
 | [csod-report-settings-export.user.js](csod-report-settings-export.user.js) | An **Export settings** button (bottom left) in the designer and viewer. It saves the report's last saved definition and its viewer preferences as `<…> (report <…>) settings <…>.json`. An **Export recipe** button writes step-by-step instructions for building the report by hand (see [Report recipe](#report-recipe)). |
 | [csod-report-settings-import.user.js](csod-report-settings-import.user.js) | An **Import settings** button on every Reporting 2.0 page. It reads an export file and either creates a new report in My Reports or replaces the settings of the saved report open in the designer. |
 | [csod-custom-emails.user.js](csod-custom-emails.user.js) | **Export emails** and **Import emails** buttons wherever Cornerstone edits custom emails, and **Export this email** and **Import into this email** on an open email. Export saves custom emails to `cornerstone-emails-<…>.json`; import adds them to another item or fills in the open email (see [Custom emails](#custom-emails)). |
-| [csod-learning-assignments.user.js](csod-learning-assignments.user.js) | An **Export assignment details** button in the Learning Assignment Tool: on an Assignment Summary for that assignment, and on Manage Learning Assignments for every assignment you tick, with the criteria of each group in the user criteria (see [Learning assignments](#learning-assignments)). On the group pages, buttons to export one or many groups, import groups from a file as unpublished drafts, compare two exports, and show which assignments use a group (see [Groups](#groups)). Exports save a readable HTML document, a JSON file, an Excel summary, or any of them. |
+| [csod-learning-assignments.user.js](csod-learning-assignments.user.js) | An **Export assignment details** button in the Learning Assignment Tool: on an Assignment Summary or a draft assignment editor page for that assignment, and on Manage Learning Assignments for every published or draft assignment you tick, with the criteria of each group in the user criteria. On Manage Learning Assignments, an **Import Assignment** button recreates an exported assignment as a new draft without submitting it (see [Learning assignments](#learning-assignments)). On the group pages, buttons to export one or many groups, import groups from a file as unpublished drafts, compare two exports and show which assignments use a group (see [Groups](#groups)). Exports save a readable HTML document, a JSON file, an Excel summary or any of them. |
 | [csod-security-roles.user.js](csod-security-roles.user.js) | **Export Roles**, **Import Role(s)** and per-row **Export Role** links on Security Role Administration, plus **Export Role** on a role's own pages. Exports roles (general details, permissions, constraints, dynamic assignment and optional users) to HTML, JSON or Excel, and imports roles from JSON to create new roles or update existing ones (see [Security roles](#security-roles)). |
 | [csod-mp4-video-link.user.js](csod-mp4-video-link.user.js) | A **Direct video link** box under the player on the Video Admin page, with the video's MP4 and HLS (.m3u8) links to copy or open (see [Video MP4 link](#video-mp4-link)). |
 
@@ -50,7 +50,7 @@ The extension is listed as **Copy Kit for Cornerstone**. The name says what it w
 [store/](store/) holds everything a Web Store submission needs:
 
 - [store/listing.md](store/listing.md): every field of the Developer Dashboard, ready to paste. It covers the description, category, single purpose, permission justification, data-usage answers, distribution and reviewer notes, plus a checklist to work through before you submit.
-- [store/PRIVACY.md](store/PRIVACY.md): the privacy policy. The listing links to it here on GitHub. It covers group import, which saves new groups as drafts in your portal, so push any change to it before you submit a new version.
+- [store/PRIVACY.md](store/PRIVACY.md): the privacy policy. The listing links to it here on GitHub. It covers group import and learning assignment import, both of which save new drafts in your portal without publishing or submitting them, so push any change to it before you submit a new version.
 - [store/images/](store/images/): the 128 × 128 store icon, five 1280 × 800 screenshots (three of reports, one of the email import, and one showing where the buttons are), and the 440 × 280 and 1400 × 560 promo tiles. The screenshots show the real dialogs on fictional data, with no company data. The store takes at most five screenshots, so learning assignments and groups have none of their own.
 
 Upload the zip that `package-extension.ps1` builds.
@@ -223,12 +223,14 @@ The export file contains the emails' full text and the names of anyone in Send T
 
 ## Learning assignments
 
-The script adds an **Export assignment details** button to two pages of the Learning Assignment Tool (**Admin > Tools > Learning Assignment Tool**):
+The script adds an **Export assignment details** button to three pages of the Learning Assignment Tool (**Admin > Tools > Learning Assignment Tool**):
 
 | Page | What the button exports |
 |---|---|
 | **Assignment Summary** (View Summary on an assignment) | That assignment. The button is under its title. |
-| **Manage Learning Assignments** | Every assignment you tick. A box appears to the left of each title, with **Select all on this page** and **Clear selection** next to the button. Ticks are kept while you search, filter and change page in the same tab. The bar sits on its own line above the list, and also holds **Compare Exports** and **Group Usage** (see [Groups](#groups)). |
+| **Draft assignment editor** (Create/Edit Assignment) | That draft assignment. The button sits on the title row at the top right. |
+| **Manage Learning Assignments** | Every published or draft assignment you tick. A box appears to the left of each title, with **Select all on this page** and **Clear selection** next to the button. Ticks are kept while you search, filter and change page in the same tab. The bar sits on its own line above the list, and also holds **Import Assignment**, **Compare Exports** and **Group Usage** (see [Groups](#groups)). |
+
 
 The export dialog asks what to include and how to save it:
 
@@ -257,9 +259,26 @@ The page has no API for this, and its sections load only when you expand them. S
 
 A **Cancel** button stops the export, and you can save the assignments read so far. When you export several from Manage Learning Assignments, a **Skip this assignment** button next to it stops reading the current assignment, including its group criteria, and goes on to the next one. A skipped assignment is listed in the files, marked as skipped, without its details.
 
+For a draft assignment, Cornerstone opens the editor wizard instead of an Assignment Summary. The script opens the draft in a hidden frame, reads the training cards on Setup and the user criteria cards on Users, and clicks **Next** through to Confirm to read Options, Schedule and the summary counts. It never clicks Save Draft, Submit, Edit or any toggle, and leaves the open editor untouched.
+
 Labels and values are taken as Cornerstone shows them, so settings it adds later still appear. If a section doesn't open, the export keeps the rest and notes what is missing. Training descriptions are as long as the page shows them; Cornerstone shortens long ones.
 
+### Import Assignment
+
+On **Manage Learning Assignments**, **Import Assignment** reads a JSON file saved by **Export assignment details** and recreates an assignment in your portal as a new draft. **It clicks Save Draft and never submits the assignment.**
+
+- Choose the assignment (if the file holds several) and enter a title for the new draft (the original title with " (copy)" added at first).
+- The script opens a blank **Create Assignment** page in a hidden frame and fills the wizard steps the way you would by hand:
+  - **Setup:** sets Standard or Dynamic type, searches the Training picker for each training item (matched by training ID, then title and type), and enters the title and description.
+  - **Options:** sets **Training Assignment Workflow**.
+  - **Schedule:** sets a future specific **Due Date** (dates in the past or relative dates are skipped and listed for you to set in the draft).
+  - **Users:** opens **Select Users**, switches to each criterion's type (Group, organizational unit or Users), searches and ticks each item, and sets **Assign New Occurrence** if it was on.
+  - **Save Draft:** saves the draft and shows a summary listing everything set automatically and anything left to finish or verify by hand (such as dynamic recurrence and removal settings, non-default email settings, Training Start Date, relative or past due dates, or any training or user criterion that could not be found or matched uniquely).
+
+Reload **Manage Learning Assignments** after the import finishes to open, review and submit the draft yourself. It never edits, submits or deletes existing assignments.
+
 ### Group criteria
+
 
 Groups are kept in a separate part of Cornerstone, the **Manage Groups** and **View Group** pages (addresses starting `/ui/acl-admin-ui/app`). These are the pages of **Groups Redesign**; a portal still on the old groups interface has no such pages, and the export notes under each group that it couldn't be read.
 
