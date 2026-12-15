@@ -3,8 +3,8 @@
 // @namespace    report-settings-toolkit
 // @homepageURL  https://github.com/willswordsatwork/cornerstone-userscripts
 // @supportURL   https://github.com/willswordsatwork/cornerstone-userscripts/issues
-// @version      1.17.2
-// @description  Adds an "Export assignment details" button to Learning Assignment Tool pages. On an Assignment Summary it exports that assignment; on Manage Learning Assignments it exports every assignment you tick. Saves a JSON file, a readable HTML document, an Excel summary, or any of them, compares two saved exports, and shows which assignments use each group; describing each assignment's training, options, schedule, user criteria (with each group's own criteria), removal and re-assignment settings and modification history. On a group's page it adds "Export Group" for that group alone. On Manage Groups, each row's Row Actions menu gets "Export Group", "Export Groups" exports several groups at once, and "Import Group(s)" saves a new group from an exported file as a draft through the Groups API.
+// @version      1.18.0
+// @description  Adds an "Export assignment details" button to Learning Assignment Tool pages. On an Assignment Summary or a draft assignment editor page it exports that assignment; on Manage Learning Assignments it exports every published or draft assignment you tick. Saves a JSON file, a readable HTML document, an Excel summary, or any of them, compares two saved exports, and shows which assignments use each group; describing each assignment's training, options, schedule, user criteria (with each group's own criteria), removal and re-assignment settings and modification history. On a group's page it adds "Export Group" for that group alone. On Manage Groups, each row's Row Actions menu gets "Export Group", "Export Groups" exports several groups at once, and "Import Group(s)" saves a new group from an exported file as a draft through the Groups API.
 // @match        https://*.csod.com/phnx/driver.aspx*
 // @match        https://*.csod.com/ui/acl-admin-ui/*
 // @grant        none
@@ -27,12 +27,19 @@
  * and reads what is on screen. It only reads: it never clicks Copy, Edit,
  * Save or any toggle, and it leaves the page you are on as it was.
  *
+ * Draft assignments open on the editor page (EnrollTrainingDetail) instead of
+ * Assignment Summary. For a draft, the script opens it in a hidden frame,
+ * reads the training cards on Setup and the user criteria cards on Users, and
+ * steps through the wizard with Next to the Confirm screen to read Options,
+ * Schedule and the training and user counts. It never clicks Save as Draft,
+ * Submit, Edit or any toggle, and leaves the open editor untouched.
+ *
  * For each group in the Users criteria, it finds the group (by its Group ID,
  * through the group app's own search) and reads the group's page the same
  * way, opening each "View N selected" list. On a group's page it reads that
  * group alone.
  *
- * Learners are not exported, only the counts on the summary.
+ * Learners are not exported, only the counts on the summary or Confirm step.
  *
  * Group criteria are read through the Groups API when it can describe the group
  * fully (organizational-unit criteria; manually added and excluded members, owner
@@ -50,10 +57,11 @@
  * and saves the new group as a draft in one request. It never publishes. If
  * something cannot be matched, nothing is saved.
  *
- * Reading is driven by the page's own markers (data-tag="et-summary-..."),
- * with labels and values taken as Cornerstone shows them, so settings it
- * adds later still come through.
+ * Reading is driven by the page's own markers (data-tag="et-summary-..." and
+ * the draft wizard's step and Confirm markers), with labels and values taken
+ * as Cornerstone shows them, so settings it adds later still come through.
  */
+
 
 (function () {
   'use strict';
@@ -73,6 +81,16 @@
     { key: 'users', title: 'Users', endTag: 'et-summary-assignmenthistory', paged: true },
     { key: 'modifications', title: 'Modification History', list: true }
   ];
+
+    const ROUTE_DETAIL = 'learning/enrolltraining/enrolltrainingdetail';
+
+  const CONFIRM_SECTIONS = [
+    { key: 'setup', title: 'Setup', editTag: 'et-confirm-setup-edit', endHeading: 'Options', paged: true },
+    { key: 'options', title: 'Options', editTag: 'et-confirm-option-edit', endHeading: 'Schedule' },
+    { key: 'schedule', title: 'Schedule', editTag: 'et-confirm-schedule-edit', endHeading: 'Users' },
+    { key: 'users', title: 'Users', editTag: 'et-confirm-users-edit', endTag: 'et-confirm-submit', paged: true }
+  ];
+
 
   // ---------------------------------------------------------------- helpers
 
@@ -110,7 +128,7 @@
 
   // .c-popover-pop: the inline-edit form (a "Title" label and a text box) some portals put next to the title and description.
   const SKIP = '.csod-la-bar,.csod-la-ov,script,style,noscript,select,option,.text-white,.cso-paging,.cso-txtr,.scrollup,a.cso-action,.dotdotdotDottedCon,' +
-    '[data-tag$="-collapse"],[data-tag$="-expand"],.cso-dropdown-cont,.csod-dropdown-cont,.cso-dislocate,.c-popover-pop';
+    '[data-tag$="-collapse"],[data-tag$="-expand"],[data-tag^="et-confirm-"][data-tag$="-edit"],.cso-dropdown-cont,.csod-dropdown-cont,.cso-dislocate,.c-popover-pop';
 
   const TITLE_SEL = 'a.clsHyperlink.cso-text-large, span.cso-text-large.cso-text-bold';
 
@@ -413,12 +431,269 @@
     return a;
   }
 
+  const wizardNextBtn = doc => {
+    if (!doc) return null;
+    const byTag = doc.querySelector('[data-tag^="et-"][data-tag$="-next"], [data-tag$="-next"]');
+    if (byTag && !byTag.closest('.cso-paging')) return byTag;
+    return Array.from(doc.querySelectorAll('a.cso-btn, button.cso-btn, a[ct="Button"], button'))
+      .find(b => !b.closest('.cso-paging, .csod-la-bar, .csod-la-ov') && /^Next$/i.test(clean(b.textContent))) || null;
+  };
+
+
+  const wizardSubmitBtn = doc => {
+    if (!doc) return null;
+    return tag(doc, 'et-confirm-submit') ||
+      Array.from(doc.querySelectorAll('a.cso-btn, a[ct="Button"], button'))
+        .find(b => !b.closest('.csod-la-bar, .csod-la-ov') && /^Submit$/i.test(clean(b.textContent))) || null;
+  };
+
+  const isDetailPage = doc =>
+    !!(doc && (
+      (doc.body && doc.body.classList.contains('page-layer-enrolltrainingdetail')) ||
+      wizardNextBtn(doc) ||
+      wizardSubmitBtn(doc) ||
+      tag(doc, 'et-confirm-setup-edit')
+    ));
+
+  const isConfirmStep = doc =>
+    !!(doc && (
+      tag(doc, 'et-confirm-setup-edit') ||
+      tag(doc, 'et-confirm-option-edit') ||
+      wizardSubmitBtn(doc)
+    ));
+
+  function confirmStartEl(doc, s) {
+    return tag(doc, s.editTag) ||
+      Array.from(doc.querySelectorAll('h2')).find(h => clean(h.textContent) === s.title) || null;
+  }
+
+  function confirmEndEl(doc, s) {
+    if (s.endHeading) {
+      return Array.from(doc.querySelectorAll('h2')).find(h => clean(h.textContent) === s.endHeading) || null;
+    }
+    const prevBtn = tag(doc, 'et-confirm-previous') ||
+      Array.from(doc.querySelectorAll('a.cso-btn, a[ct="Button"], button'))
+        .find(b => !b.closest('.csod-la-bar, .csod-la-ov') && /^Previous$/i.test(clean(b.textContent)));
+    return prevBtn || wizardSubmitBtn(doc) || tag(doc, 'et-confirm-save-as-draft') || doc.querySelector('a.scrollup');
+  }
+
+
+
+  function rangePager(doc, start, end) {
+    if (!start) return null;
+    const inRange = el => after(el, start) && (!end || after(end, el));
+    const txt = Array.from(doc.querySelectorAll('.cso-txtr')).find(el => inRange(el) && /^\d[\d,]* to \d[\d,]* of \d[\d,]*$/.test(clean(el.textContent)));
+    if (!txt) return null;
+    const m = clean(txt.textContent).replace(/,/g, '').match(/^(\d+) to (\d+) of (\d+)$/);
+    const paging = Array.from(doc.querySelectorAll('.cso-paging')).find(inRange);
+    const next = paging && Array.from(paging.querySelectorAll('a')).find(a => clean(a.textContent) === 'Next');
+    return { text: clean(txt.textContent), to: +m[2], of: +m[3], next };
+  }
+
+  async function readConfirmSection(ctx, s, stop, progress) {
+    const read = () => {
+      const d = ctx.doc();
+      const start = confirmStartEl(d, s);
+      if (!start) return null;
+      return build(tokens(d, start, confirmEndEl(d, s)));
+    };
+    const result = read();
+    if (!result) return { missing: true };
+    if (!s.paged) return result;
+    const seen = new Set(result.items.map(i => i.link + '|' + i.title));
+    for (let guard = 0; guard < 200; guard++) {
+      const d = ctx.doc();
+      const p = rangePager(d, confirmStartEl(d, s), confirmEndEl(d, s));
+      if (!p || p.to >= p.of || !p.next) break;
+      progress(s.title + ' (' + p.text + ')');
+      p.next.click();
+      const moved = await waitFor(ctx, doc => {
+        const q = rangePager(doc, confirmStartEl(doc, s), confirmEndEl(doc, s));
+        return q && q.text !== p.text;
+      }, 30000, stop);
+      if (!moved) { result.notes.push('Stopped reading at ' + p.text + ': the next page did not load.'); break; }
+      await sleep(400);
+      const more = read();
+      if (more) {
+        for (const it of more.items) {
+          const k = it.link + '|' + it.title;
+          if (!seen.has(k)) { seen.add(k); result.items.push(it); }
+        }
+      }
+    }
+    const p = rangePager(ctx.doc(), confirmStartEl(ctx.doc(), s), confirmEndEl(ctx.doc(), s));
+    if (p) result.count = p.of;
+    return result;
+  }
+
+    // Read bordered item cards on a draft wizard step (Setup training cards or Users criteria cards),
+  // paging through if the step shows more than one page.
+  async function readWizardItems(ctx, label, stop, progress) {
+    const rootOf = d => d.querySelector('.cr-page-content, .csod-page-container') || d.body;
+    const read = () => {
+      const d = ctx.doc();
+      const end = wizardNextBtn(d) || d.querySelector('a.scrollup');
+      const sec = build(tokens(d, null, end, rootOf(d)));
+      const CARD_LABEL = /^(ID|Type|Username|Status|Manager|Provider|Current Version|Training Hours|Price|Parent|Owner|Include Subordinates)$/i;
+      return (sec.items || []).filter(it =>
+        it.title &&
+        (it.link || it.fields.some(f => CARD_LABEL.test(f.label))));
+
+
+    };
+    const items = read();
+    const seen = new Set(items.map(i => i.link + '|' + i.title));
+    for (let guard = 0; guard < 200; guard++) {
+      const d = ctx.doc();
+      const root = rootOf(d);
+      const txt = Array.from(root.querySelectorAll('.cso-txtr'))
+        .find(el => /^\d[\d,]* to \d[\d,]* of \d[\d,]*$/.test(clean(el.textContent)));
+      if (!txt) break;
+      const m = clean(txt.textContent).replace(/,/g, '').match(/^(\d+) to (\d+) of (\d+)$/);
+      const paging = root.querySelector('.cso-paging');
+      const next = paging && Array.from(paging.querySelectorAll('a')).find(a => clean(a.textContent) === 'Next');
+      if (!m || +m[2] >= +m[3] || !next) break;
+      const before = clean(txt.textContent);
+      progress(label + ' (' + before + ')');
+      next.click();
+      const moved = await waitFor(ctx, doc => {
+        const t = Array.from(rootOf(doc).querySelectorAll('.cso-txtr'))
+          .find(el => /^\d[\d,]* to \d[\d,]* of \d[\d,]*$/.test(clean(el.textContent)));
+        return t && clean(t.textContent) !== before;
+      }, 20000, stop);
+      if (!moved) break;
+      await sleep(400);
+      for (const it of read()) {
+        const k = it.link + '|' + it.title;
+        if (!seen.has(k)) { seen.add(k); items.push(it); }
+      }
+    }
+    return items;
+  }
+
+  // Walk Setup -> Options -> Schedule -> Users -> Confirm in the hidden frame without saving or submitting,
+  // capturing training cards on Step 1 and user/group criteria cards on Step 4 along the way.
+  async function advanceToConfirm(ctx, stop, progress, captured) {
+    for (let step = 1; step <= 5; step++) {
+      const ready = await waitFor(ctx, doc =>
+        doc.readyState === 'complete' && (isConfirmStep(doc) || wizardNextBtn(doc)), 20000, stop);
+      if (!ready) return false;
+      const d = ctx.doc();
+      if (isConfirmStep(d)) return true;
+      const nextBtn = wizardNextBtn(d);
+      if (!nextBtn) return false;
+      const prevTag = nextBtn.getAttribute('data-tag') || '';
+
+      // Capture Setup training items on Step 1 (and Title/Description inputs if present).
+      if (step === 1 && captured) {
+        progress('Reading draft Setup');
+        captured.setupItems = await readWizardItems(ctx, 'Setup', stop, progress);
+        const titleInp = d.querySelector('input[type="text"][aria-label*="Title" i], input[type="text"][placeholder*="Title" i]');
+        const descInp = d.querySelector('textarea');
+        if (titleInp && clean(titleInp.value)) captured.title = clean(titleInp.value);
+        if (descInp && clean(descInp.value)) captured.description = clean(descInp.value);
+      }
+
+      // Capture Users criteria cards (including Groups) on Step 4.
+      const onUsers = prevTag === 'et-users-next' || step === 4 ||
+        Array.from(d.querySelectorAll('h2')).some(h => /\bUsers?\b/i.test(clean(h.textContent)));
+      if (step > 1 && onUsers && captured && !captured.usersRead) {
+        progress('Reading draft Users');
+        captured.userItems = await readWizardItems(ctx, 'Users', stop, progress);
+        captured.usersRead = true;
+      }
+
+      progress('Advancing draft (step ' + step + ' of 4)');
+      nextBtn.click();
+      const moved = await waitFor(ctx, doc => {
+        if (doc.readyState !== 'complete') return false;
+        if (isConfirmStep(doc)) return true;
+        const cur = wizardNextBtn(doc);
+        if (!cur) return false;
+        const curTag = cur.getAttribute('data-tag') || '';
+        return (prevTag && curTag && curTag !== prevTag) || cur !== nextBtn;
+      }, 20000, stop);
+      if (!moved) return false;
+      await sleep(400);
+    }
+    return isConfirmStep(ctx.doc());
+  }
+
+  async function readDraftAssignment(ctx, stop, progress, listed) {
+    const a = {
+      title: (listed && listed.title) || '',
+      id: (listed && listed.assignmentID) || '',
+      status: 'Draft',
+      description: '',
+      createdDate: (listed && listed.createdDate) || '',
+      createdBy: (listed && listed.createdBy) || '',
+      facts: [],
+      progress: [],
+      trainingList: [],
+      settings: null,
+      url: ctx.url,
+      sections: {},
+      warnings: []
+    };
+    const captured = { setupItems: [], userItems: [], title: '', description: '', usersRead: false };
+    const reached = await advanceToConfirm(ctx, stop, progress, captured);
+    if (!reached) {
+      const d = ctx.doc();
+      const btns = Array.from(d.querySelectorAll('a.cso-btn, a[ct="Button"], button'))
+        .map(b => clean(b.textContent) + (b.getAttribute('data-tag') ? '[' + b.getAttribute('data-tag') + ']' : ''))
+        .filter(Boolean).slice(0, 8).join(', ');
+      const checkedType = d.querySelector('input[name="enrollmentType"]:checked');
+      if (checkedType) a.facts.push({ label: 'Type', value: clean(checkedType.getAttribute('aria-label')) });
+      a.warnings.push('Could not reach the Confirm step for this draft (buttons seen: ' + (btns || 'none') + ').');
+      return a;
+    }
+    for (const s of CONFIRM_SECTIONS) {
+      progress(s.title);
+      const r = await readConfirmSection(ctx, s, stop, progress);
+      if (!r.missing) a.sections[s.key] = r;
+    }
+    if ((!a.title || a.title === 'Create Assignment') && captured.title) a.title = captured.title;
+    if (!a.description && captured.description) a.description = captured.description;
+
+    // Move Confirm's "1 | Training" and "144 | Users" summary counts into header facts,
+    // and attach the actual training and user/group cards captured from Setup and Users.
+    const popCount = (sec, word) => {
+      if (!sec || !sec.fields) return '';
+      const idx = sec.fields.findIndex(f => /^[\d,]+$/.test(clean(f.label)) && new RegExp('^' + word + 's?$', 'i').test(clean(f.value)));
+      return idx < 0 ? '' : sec.fields.splice(idx, 1)[0].label;
+    };
+    const setup = a.sections.setup || (a.sections.setup = { fields: [], items: [], notes: [] });
+    const trainingCount = popCount(setup, 'Training');
+    if (captured.setupItems.length) setup.items = captured.setupItems;
+    if (trainingCount || setup.items.length) a.facts.push({ label: 'Training', value: trainingCount || String(setup.items.length) });
+
+    const users = a.sections.users || (a.sections.users = { fields: [], items: [], notes: [] });
+    const usersCount = popCount(users, 'User');
+    if (captured.userItems.length) users.items = captured.userItems;
+    if (usersCount) a.facts.push({ label: 'Assigned Users', value: usersCount });
+
+    const opts = a.sections.options;
+    if (opts && opts.fields) {
+      const typeF = opts.fields.find(f => f.label.toLowerCase() === 'type');
+      if (typeF && typeF.value) a.facts.push({ label: 'Type', value: typeF.value });
+    }
+    const sched = a.sections.schedule;
+    if (sched && sched.fields) {
+      const rec = sched.fields.find(f => f.label.toLowerCase() === 'recurrence');
+      if (rec && rec.value) a.facts.push({ label: 'Recurrence', value: rec.value });
+    }
+    a.warnings.push('Draft assignment: not yet submitted.');
+    return a;
+  }
+
+
+
   // ---------------------------------------------------------------- loading pages
 
   // Open a page in a hidden frame so the page you are on is left alone.
   // ready(doc) says when the page has drawn; by default, an Assignment Summary.
   async function openFrame(url, stop, ready, what) {
-    ready = ready || (d => summaryTitleEl(d) && d.readyState === 'complete');
+    ready = ready || (d => (summaryTitleEl(d) || isDetailPage(d)) && d.readyState === 'complete');
     const f = document.createElement('iframe');
     f.setAttribute('aria-hidden', 'true');
     f.tabIndex = -1;
@@ -895,9 +1170,14 @@
       let a;
       try {
         const ctx = await openFrame(t.url, one);
-        try { a = await readAssignment(ctx, one, part => progress(label + ' · ' + part)); } finally { ctx.close(); }
+        try {
+          a = isDetailPage(ctx.doc())
+            ? await readDraftAssignment(ctx, one, part => progress(label + ' · ' + part), Object.assign({ title: t.title }, t.listed))
+            : await readAssignment(ctx, one, part => progress(label + ' · ' + part));
+        } finally { ctx.close(); }
       } catch (e) {
         if (e.cancelled && stop.cancelled) { halt(); break; }
+
         if (e.cancelled) {
           a = { title: t.title || '', id: (t.listed && t.listed.assignmentID) || '', url: t.url, sections: {}, facts: [], progress: [], trainingList: [], skipped: true,
             warnings: ['Skipped: you clicked Skip while this assignment was being read, so its details are not in the export.'] };
@@ -2059,6 +2339,40 @@
     const holder = h1.closest('.c-popover-container') || h1.closest('.cr-flexcol-xs-12, .cr-flexcol-xs-fill') || h1.parentElement;
     holder.parentNode.insertBefore(bar, holder.nextSibling);
   }
+
+  function initDetail() {
+    if (!isDetailPage(document) || document.querySelector('.csod-la-bar')) return;
+    const root = document.querySelector('.cr-page-content, .csod-page-container') || document.body;
+    const h1 = Array.from(root.querySelectorAll('h1')).find(h => clean(h.textContent));
+    const anchor = h1 || root.querySelector('nav[aria-label="breadcrumb"]');
+    if (!anchor) return;
+    const exp = el('button', { type: 'button', className: 'csod-la-btn', textContent: 'Export assignment details' });
+    statusEl = el('span', { className: 'csod-la-status' });
+    cancelBtn = el('button', { type: 'button', className: 'csod-la-btn sec', textContent: 'Cancel' });
+    cancelBtn.style.display = 'none';
+    cancelBtn.addEventListener('click', cancelRun);
+    buttons = [exp];
+    exp.addEventListener('click', () => {
+      if (busy) return;
+      doExport([{ url: location.href, title: clean(anchor.textContent) }]);
+    });
+    const bar = el('div', { className: 'csod-la-bar' }, statusEl, cancelBtn, exp);
+    bar.style.margin = '0';
+    bar.style.marginLeft = 'auto';
+    bar.style.justifyContent = 'flex-end';
+    if (h1) {
+      const row = el('div', {
+        className: 'csod-la-headrow',
+        style: 'display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap'
+      });
+      h1.parentNode.insertBefore(row, h1);
+      row.append(h1, bar);
+    } else {
+      anchor.parentNode.insertBefore(bar, anchor.nextSibling);
+    }
+  }
+
+
 
   // ----- View Group: export this group's criteria
 
@@ -3242,9 +3556,11 @@
       return;
     }
     const r = routeOf(location);
-    if (r !== ROUTE_LIST && r !== ROUTE_SUMMARY) return;
+    if (r !== ROUTE_LIST && r !== ROUTE_SUMMARY && r !== ROUTE_DETAIL) return;
     addCss();
-    if (r === ROUTE_LIST) initList(); else initSummary();
+    if (r === ROUTE_LIST) initList();
+    else if (r === ROUTE_SUMMARY) initSummary();
+    else initDetail();
   }
 
   if (typeof window !== 'undefined' && window.__CSOD_LA_TEST && window.__CSOD_LA_TEST !== 'ui') return;
