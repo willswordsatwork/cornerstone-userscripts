@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Copy Kit for Cornerstone",
   "short_name": "Copy Kit",
-  "version": "3.1.1",
+  "version": "3.1.5",
   "description": "Export, import and document Cornerstone reports, emails, assignments, groups, security roles and playlists. Document curricula.",
   "minimum_chrome_version": "111",
   "icons": {

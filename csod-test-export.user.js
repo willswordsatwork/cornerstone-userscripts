@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cornerstone Test Export
 // @namespace    https://burnsmcd.csod.com/
-// @version      1.2.1
+// @version      1.2.4
 // @description  Export Cornerstone Test Engine tests (questions, answer choices, correct answers) to JSON, Excel, HTML, CSV, the clipboard, Articulate Storyline 360, or a Cornerstone (CSOD) Edge Import workbook, from the Test Engine list or the Print (Questions and Answers) page.
 // @author       Will Findlay
 // @match        https://*.csod.com/Evaluations/Tests/NewUI/AdminTests.aspx*
@@ -14,7 +14,7 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '1.2.1';
+  const SCRIPT_VERSION = '1.2.4';
   const BASKET_KEY = 'cteExportBasket.v1';
   const PRINT_PATH = '/reports/TestQuestionsAnswers.aspx?test=';
   const FETCH_DELAY_MS = 250;
@@ -242,12 +242,12 @@
           .filter(([, v]) => v !== '' && v != null)
           .map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('') +
         '</tbody></table>');
-      parts.push('<table class="cte-r-q"><thead><tr><th>#</th><th>ID</th><th>Question</th><th>Category</th><th>Type (inferred)</th><th>Answer Choices</th></tr></thead><tbody>');
+      parts.push('<table class="cte-r-q"><thead><tr><th>Category</th><th>#</th><th>ID</th><th>Type (inferred)</th><th>Question</th><th>Answer Choices</th></tr></thead><tbody>');
       t.questions.forEach((q) => {
         const ans = q.answers.length
           ? '<ol>' + q.answers.map((a) => `<li class="${a.correct ? 'cte-r-correct' : ''}">${esc(a.text)}${a.correct ? ' <span class="cte-r-check">✔ correct</span>' : ''}</li>`).join('') + '</ol>'
           : '<em>No answer choices</em>';
-        parts.push(`<tr><td>${q.order}</td><td>${q.id}</td><td>${esc(q.text)}</td><td>${esc(q.category)}</td><td>${esc(q.inferredType)}</td><td>${ans}</td></tr>`);
+        parts.push(`<tr><td>${esc(q.category)}</td><td>${q.order}</td><td>${q.id}</td><td>${esc(q.inferredType)}</td><td>${esc(q.text)}</td><td>${ans}</td></tr>`);
       });
       parts.push('</tbody></table></section>');
     });
@@ -294,8 +294,18 @@
     return (c ^ 0xffffffff) >>> 0;
   }
 
+  // Current local date/time in MS-DOS format (used for ZIP entry timestamps)
+  function dosDateTime(d) {
+    d = d || new Date();
+    const year = Math.min(Math.max(d.getFullYear(), 1980), 2107);
+    return {
+      time: ((d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2)) & 0xffff,
+      date: (((year - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()) & 0xffff,
+    };
+  }
   function zipStore(files, mime) {
     const enc = new TextEncoder();
+    const { time: dosTime, date: dosDate } = dosDateTime();
     const chunks = [];
     const central = [];
     let offset = 0;
@@ -308,8 +318,8 @@
       local.setUint16(4, 20, true);
       local.setUint16(6, 0x0800, true); // UTF-8 names
       local.setUint16(8, 0, true); // stored
-      local.setUint16(10, 0, true);
-      local.setUint16(12, 0x21, true);
+      local.setUint16(10, dosTime, true);
+      local.setUint16(12, dosDate, true);
       local.setUint32(14, crc, true);
       local.setUint32(18, dataBytes.length, true);
       local.setUint32(22, dataBytes.length, true);
@@ -323,8 +333,8 @@
       cen.setUint16(6, 20, true);
       cen.setUint16(8, 0x0800, true);
       cen.setUint16(10, 0, true);
-      cen.setUint16(12, 0, true);
-      cen.setUint16(14, 0x21, true);
+      cen.setUint16(12, dosTime, true);
+      cen.setUint16(14, dosDate, true);
       cen.setUint32(16, crc, true);
       cen.setUint32(20, dataBytes.length, true);
       cen.setUint32(24, dataBytes.length, true);

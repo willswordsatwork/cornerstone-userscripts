@@ -3,8 +3,8 @@
 // @namespace    report-settings-toolkit
 // @homepageURL  https://github.com/willswordsatwork/cornerstone-userscripts
 // @supportURL   https://github.com/willswordsatwork/cornerstone-userscripts/issues
-// @version      2.2.0
-// @description  Adds "Export emails" and "Import emails" buttons wherever Cornerstone edits custom emails (ILT sessions, curricula, materials, online training and other learning objects), and "Export this email" and "Import into this email" buttons to an open email, including the admin emails under Email Administration. Export saves custom emails to a JSON file; import adds them to another item or fills in the open email.
+// @version      2.3.5
+// @description  Adds "Export emails" and "Import emails" buttons wherever Cornerstone edits custom emails (ILT sessions, curricula, materials, online training and other learning objects), and "Export this email" and "Import into this email" buttons to an open email, including the admin emails under Email Administration. Export shows a preview of the emails, then saves them as JSON, HTML or a Word review document (one email per page, Track Changes on), or copies them to the clipboard; import adds them to another item or fills in the open email.
 // @match        https://*.csod.com/LMS/*
 // @match        https://*.csod.com/Email/*
 // @grant        none
@@ -563,10 +563,198 @@
     HTMLFormElement.prototype.submit.call(form);
   }
 
+  // ---------------------------------------------------------------- review document
+  // The preview, HTML file, Word file and clipboard copy all use this one
+  // document. Its layout follows the Email Review Summary script: a settings
+  // table with a yellow "Requested Revision" column, then the message, then a
+  // box for the reviewer's changes. Styles are inline so they survive pasting
+  // into Outlook, Teams or Word.
+  const RS = {
+    h: 'font-family:Segoe UI,Arial,sans-serif;color:#1048CA;margin:14px 0 6px;font-size:16px;',
+    p: 'font-family:Segoe UI,Arial,sans-serif;font-size:13px;',
+    tbl: 'border-collapse:collapse;width:100%;font-family:Segoe UI,Arial,sans-serif;font-size:13px;margin-bottom:8px;',
+    th: 'border:1px solid #999;background:#e8eefc;padding:6px;text-align:left;vertical-align:top;',
+    td: 'border:1px solid #999;padding:6px;vertical-align:top;',
+    rev: 'border:1px solid #999;padding:6px;vertical-align:top;background:#fffbe6;min-width:160px;'
+  };
+  // Tighter versions of the settings-table cells for the Word file, so the
+  // table takes less of the page and the message is less likely to spill
+  // onto the next page. Exact 12pt lines stop Word adding its own spacing.
+  const CMP = 'padding:1pt 4pt;font-size:9.5pt;line-height:12pt;mso-line-height-rule:exactly;margin:0;';
+  const RSW = {
+    tbl: 'border-collapse:collapse;width:100%;font-family:Segoe UI,Arial,sans-serif;font-size:9.5pt;margin-bottom:4pt;mso-padding-alt:1pt 4pt 1pt 4pt;',
+    th: RS.th.replace('padding:6px;', '') + CMP,
+    td: RS.td.replace('padding:6px;', '') + CMP,
+    rev: RS.rev.replace('padding:6px;', '') + CMP
+  };
+  // A hard page break that Word honours when it opens an HTML .doc file.
+  const WORD_PAGE_BREAK = '<br clear="all" style="mso-special-character:line-break;page-break-before:always">';
+  const esc = s => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const yesNo = v => v === true ? 'Yes (checked)' : v === false ? 'No (unchecked)' : '';
+
+  function pageTitle(doc) {
+    doc = doc || document;
+    for (const h of $$(doc, 'h1.material-title, [id$="_masterPageBody"] h1, main h1, h1')) {
+      if (h.closest('.csod-se-ov')) continue;
+      const t = clean(h.textContent);
+      if (t && t.length <= 150) return t.replace(/\s*-\s*Edit$/i, '');
+    }
+    return clean(doc.title).split(/\s+-\s+/)[0] || '';
+  }
+  function currentUser(doc) {
+    const n = $q(doc || document, '[id$="_responsiveNav_lblName"]');
+    return clean(n && n.textContent);
+  }
+
+  // Message HTML made safe to show and send: no scripts, frames or event
+  // handlers, and links and images made absolute so they still work in a file.
+  function safeBody(html, plain) {
+    if (plain) return esc(html).replace(/\r?\n/g, '<br>');
+    const d = new DOMParser().parseFromString('<div>' + String(html || '') + '</div>', 'text/html');
+    const root = d.body.firstChild;
+    $$(root, 'script, style, meta, link, iframe, frame, object, embed, base, form').forEach(n => n.remove());
+    $$(root, '*').forEach(n => {
+      for (const a of Array.from(n.attributes)) {
+        if (/^on/i.test(a.name) || (/^(href|src)$/i.test(a.name) && /^\s*javascript:/i.test(a.value))) n.removeAttribute(a.name);
+      }
+    });
+    const abs = (n, attr) => {
+      const v = n.getAttribute(attr);
+      if (v && !/^(mailto:|tel:|#|data:)/i.test(v)) { try { n.setAttribute(attr, new URL(v, location.href).href); } catch (e) { /* keep */ } }
+    };
+    $$(root, 'img[src]').forEach(n => abs(n, 'src'));
+    $$(root, 'a[href]').forEach(n => abs(n, 'href'));
+    return root.innerHTML;
+  }
+
+  function reviewRow(label, value, bold, st) {
+    st = st || RS;
+    const v = esc(value || '(blank)').replace(/\n/g, '<br>');
+    return '<tr><td align="right" style="' + st.td + 'text-align:right;"><b>' + esc(label) + '</b></td><td style="' + st.td + '">' +
+      (bold && value ? '<b>' + v + '</b>' : v) + '</td><td style="' + st.td + '">&nbsp;</td><td style="' + st.rev + '">&nbsp;</td></tr>';
+  }
+
+  // file: the object made by exportEmails / exportOpen.
+  // info: { learningObject, preparedBy } read from the page.
+  // opts.word: start each email, and the closing comments, on a new page.
+  function buildReviewHtml(file, info, opts) {
+    info = info || {};
+    const word = !!(opts && opts.word);
+    const emails = file.emails || [];
+    const lo = info.learningObject || '';
+    const heading = lo || (emails.length === 1 ? emails[0].title : 'Custom emails');
+    let h = '<h2 style="' + RS.h + 'font-size:19px;">Email Review: ' + esc(heading) + '</h2>';
+    h += '<p style="' + RS.p + 'margin:4px 0 10px;"><b>Reviewer instructions:</b> Please review the settings and content of each email below. ' +
+      'Enter any changes in the yellow <i>Requested Revision</i> column (or in the box under each message) and return this document. ' +
+      'Leave blank if no change is needed.</p>';
+    h += '<h3 style="' + RS.h + '">Overview</h3><table width="100%" style="' + RS.tbl + '">';
+    [
+      ['Learning Object', lo || (file.area === 'email' ? 'N/A (system email – not tied to a learning object)' : '(unknown)')],
+      ['Emails', String(emails.length)],
+      ['Portal', file.portal || ''],
+      ['Prepared by', info.preparedBy || '(unknown)'],
+      ['Generated', new Date(file.exportedAt || Date.now()).toLocaleString()]
+    ].forEach(([k, v]) => {
+      h += '<tr><th align="right" style="' + RS.th + 'width:28%;text-align:right;">' + esc(k) + '</th><td style="' + RS.td + '">' + esc(v) + '</td></tr>';
+    });
+    h += '</table>';
+    if (emails.length > 1) {
+      h += '<h3 style="' + RS.h + '">Contents</h3><ol style="' + RS.p + 'margin:4px 0 10px;padding-left:28px;">';
+      emails.forEach(em => { h += '<li>' + esc((em.trigger && em.trigger.title ? em.trigger.title + ' › ' : '') + em.title) + '</li>'; });
+      h += '</ol>';
+    }
+    emails.forEach((em, i) => {
+      const s = em.summary || {};
+      const plain = s.format === 'Plain text';
+      const people = list => (list || []).map(r => r.text + (r.kind === 'role' ? ' (role)' : ' (user)')).join('\n');
+      const avail = (em.availability || []).map(a => (a.label || a.name) +
+        (a.includeSubs == null ? '' : ' — Include Subordinates: ' + yesNo(a.includeSubs))).join('\n');
+      const active = s.active != null ? s.active : em.active;
+      // In Word, every email after the first starts a new page. The first
+      // follows the overview so a one-email review stays on one page.
+      if (word && i > 0) h += WORD_PAGE_BREAK;
+      h += '<h3 style="' + RS.h + 'margin-top:22px;border-top:2px solid #1048CA;padding-top:10px;font-size:17px;">' +
+        (emails.length > 1 ? (i + 1) + '. ' : '') + esc(em.title || s.title || '(untitled)') + '</h3>';
+      if (em.trigger && em.trigger.title) {
+        h += '<p style="' + RS.p + 'margin:0 0 6px;color:#444;"><b>Trigger:</b> ' + esc(em.trigger.title) +
+          (em.trigger.type ? ' (' + esc(em.trigger.type) + ')' : '') + '</p>';
+      }
+      const st = word ? RSW : RS;
+      const row = (label, value, bold) => reviewRow(label, value, bold, st);
+      // Word gets fixed column widths so short headings such as "Details" don't wrap.
+      const w = pct => word ? ' width="' + pct + '%"' : '';
+      h += '<table' + (word ? ' width="100%"' : '') + ' style="' + st.tbl + '"><tr><th' + w(22) + ' align="right" style="' + st.th + 'text-align:right;">Setting</th><th' + w(40) + ' style="' + st.th + '">Current Value</th>' +
+        '<th' + w(13) + ' style="' + st.th + '">Details</th><th' + w(25) + ' style="' + st.th + '">Requested Revision</th></tr>';
+      h += row('Email Title', s.title || em.title, true);
+      h += row('Active', yesNo(active));
+      h += row('From Address', s.from);
+      h += row('Reply-To Address', s.replyTo);
+      h += row('Type', em.category);
+      h += row('Default Language', em.language);
+      h += row('Send To', people(em.recipients));
+      h += row('Cc', people(em.cc));
+      h += row('Availability Criteria', avail || '(none – available to all)');
+      if (s.condition) h += row('Condition', s.condition);
+      h += row('Email Format', s.format);
+      h += row('Subject', s.subject, true);
+      h += '</table>';
+      // The message itself, set apart as a framed panel: a solid blue title
+      // bar, the subject line, then the body on white at a larger size. A
+      // one-column table is used (not a styled div) because Word keeps table
+      // borders and shading intact, while it splits div borders into a
+      // separate box around every paragraph.
+      const hasBody = clean(String(s.bodyHtml || '').replace(/<[^>]*>/g, ' ')) || /<img/i.test(s.bodyHtml || '');
+      const NC = 'font-family:Segoe UI,Arial,sans-serif;border-left:3px solid #1048CA;border-right:3px solid #1048CA;';
+      // Word ignores table margins, so a small empty paragraph keeps the panel
+      // from touching the settings table above it.
+      h += '<p style="margin:0;font-size:8pt;line-height:10pt;">&nbsp;</p>';
+      h += '<table width="100%" cellspacing="0" cellpadding="8" style="border-collapse:collapse;width:100%;margin:6px 0 6px;' +
+        'border:3px solid #1048CA;">';
+      h += '<tr><td bgcolor="#1048CA" style="' + NC + 'background:#1048CA;color:#ffffff;padding:7px 12px;font-size:15px;font-weight:bold;' +
+        'border-top:3px solid #1048CA;">&#9993;&nbsp; Notification Content</td></tr>';
+      h += '<tr><td bgcolor="#e8eefc" style="' + NC + 'background:#e8eefc;padding:7px 12px;font-size:14px;border-bottom:1px solid #b8c4dc;">' +
+        '<b>Subject:</b> ' + esc(s.subject || '(blank)') + '</td></tr>';
+      h += '<tr><td bgcolor="#ffffff" style="' + NC + 'background:#ffffff;padding:14px 16px;font-size:14px;line-height:1.45;color:#161616;' +
+        'border-bottom:3px solid #1048CA;">' +
+        (hasBody ? safeBody(s.bodyHtml, plain) : '<i style="color:#6b7280;">(no content found)</i>') + '</td></tr></table>';
+      h += '<p style="' + RS.p + 'margin:8px 0 2px;"><b>Requested revisions to content:</b></p>';
+      h += '<div style="border:1px dashed #c9a800;background:#fffbe6;min-height:50px;padding:8px;">&nbsp;</div>';
+    });
+    if (word && emails.length > 1) h += WORD_PAGE_BREAK;
+    h += '<h3 style="' + RS.h + 'margin-top:22px;">Reviewer Comments</h3>';
+    h += '<div style="border:1px dashed #c9a800;background:#fffbe6;min-height:60px;padding:8px;">&nbsp;</div>';
+    h += '<p style="' + RS.p + '">Reviewed by: ____________________ &nbsp;&nbsp; Date: ____________</p>';
+    return h;
+  }
+
+  // List styles that Cornerstone's page CSS would otherwise reset; used in
+  // the preview frame and the saved HTML file.
+  const REVIEW_CSS = 'body{margin:16px;font-family:Segoe UI,Arial,sans-serif;color:#161616}' +
+    'ul,ol{padding-left:40px;margin:1em 0}ul{list-style:disc}ol{list-style:decimal}img{max-width:100%;height:auto}';
+
+  // Word document settings for the .doc file. Word reads this block when it
+  // opens an HTML .doc: TrackRevisions turns Track Changes on, so every edit
+  // the reviewer makes is recorded; View Print opens it in Print Layout
+  // (Word otherwise opens HTML files in Web Layout). Browsers ignore it.
+  const WORD_SETTINGS = '<!--[if gte mso 9]><xml><w:WordDocument>' +
+    '<w:View>Print</w:View><w:Zoom>100</w:Zoom><w:TrackRevisions/>' +
+    '<w:DoNotOptimizeForBrowser/></w:WordDocument></xml><![endif]-->';
+
+  function reviewDocument(title, body, word) {
+    return (word
+      ? '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" ' +
+        'xmlns="http://www.w3.org/TR/REC-html40">'
+      : '<!DOCTYPE html><html lang="en">') +
+      '<head><meta charset="utf-8"><title>' + esc(title) + '</title>' +
+      (word ? '<meta name="ProgId" content="Word.Document">' + WORD_SETTINGS : '<style>' + REVIEW_CSS + '</style>') +
+      '</head><body>' + body + '</body></html>';
+  }
+
   // ---------------------------------------------------------------- test hook
 
   if (typeof window !== 'undefined' && window.__CSOD_SE_TEST) {
-    window.__CSOD_SE = { parseList, parseEmail, serialize, postbackTarget, ctrlPrefix, emailPrefix, isEditing, availabilityRows, findTrigger, openTrigger, fillForm, notInFile, editorEncode, editorDecode, editorNormalize };
+    window.__CSOD_SE = { parseList, parseEmail, serialize, postbackTarget, ctrlPrefix, emailPrefix, isEditing, availabilityRows, findTrigger, openTrigger, fillForm, notInFile, editorEncode, editorDecode, editorNormalize, buildReviewHtml, safeBody, reviewDocument };
     return;
   }
 
@@ -586,7 +774,10 @@
   .csod-se-row{display:flex;gap:8px;align-items:flex-start;padding:4px 0;border-bottom:1px solid #eee}
   .csod-se-row small{color:#6f6f6f;display:block}
   .csod-se-foot{display:flex;gap:8px;justify-content:flex-end;padding:12px 20px;border-top:1px solid #e0e0e0}
-  .csod-se-warn{background:#fff8e1;border-left:3px solid #f1c21b;padding:6px 10px;margin:6px 0}`;
+  .csod-se-warn{background:#fff8e1;border-left:3px solid #f1c21b;padding:6px 10px;margin:6px 0}
+  .csod-se-dlg.wide{max-width:1100px}
+  .csod-se-frame{display:block;width:100%;height:62vh;border:1px solid #c6c6c6;border-radius:4px;background:#fff}
+  .csod-se-foot .csod-se-msg{margin-right:auto;align-self:center;color:#24a148}`;
 
   function el(tag, props, ...kids) {
     const e = document.createElement(tag);
@@ -595,9 +786,9 @@
     return e;
   }
 
-  function dialog(title, bodyNodes, buttons) {
+  function dialog(title, bodyNodes, buttons, opts) {
     const foot = el('div', { className: 'csod-se-foot' });
-    const box = el('div', { className: 'csod-se-dlg' }, el('h2', { textContent: title }), el('div', { className: 'csod-se-body' }, ...bodyNodes), foot);
+    const box = el('div', { className: 'csod-se-dlg' + (opts && opts.wide ? ' wide' : '') }, el('h2', { textContent: title }), el('div', { className: 'csod-se-body' }, ...bodyNodes), foot);
     const ov = el('div', { className: 'csod-se-ov' }, box);
     const close = () => ov.remove();
     for (const b of buttons) {
@@ -639,14 +830,89 @@
     dialog('Email import', nodes, [{ text: 'Close' }]);
   }
 
-  function download(obj, title) {
+  function fileBase(title) {
     const stamp = new Date().toISOString().slice(0, 10);
     const safe = (title || '').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
-    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
-    const a = el('a', { href: URL.createObjectURL(blob), download: 'cornerstone-emails-' + (safe ? safe + ' ' : '') + stamp + '.json' });
+    return 'cornerstone-emails-' + (safe ? safe + ' ' : '') + stamp;
+  }
+  function saveBlob(blob, name) {
+    const a = el('a', { href: URL.createObjectURL(blob), download: name });
     document.body.append(a);
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  function download(obj, title) {
+    saveBlob(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' }), fileBase(title) + '.json');
+  }
+
+  // Copy the review as rich text (pastes formatted into Outlook, Teams and
+  // Word) with a plain-text version for other places.
+  async function copyReview(html) {
+    const holder = el('div');
+    holder.style.cssText = 'position:fixed;left:-99999px;top:0;width:900px';
+    holder.innerHTML = html;
+    document.body.append(holder);
+    const text = holder.innerText;
+    try {
+      if (!window.ClipboardItem || !navigator.clipboard || !navigator.clipboard.write) throw new Error('no rich clipboard');
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([text], { type: 'text/plain' })
+      })]);
+      return true;
+    } catch (e) {
+      const range = document.createRange();
+      range.selectNodeContents(holder);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (x) { /* not allowed */ }
+      sel.removeAllRanges();
+      return ok;
+    } finally {
+      holder.remove();
+    }
+  }
+
+  // Preview step: shows the emails as the review document, then saves or
+  // copies them in the format the user picks. title: used in file names.
+  function showPreview(out, title, note) {
+    const info = { learningObject: out.area === 'email' ? '' : pageTitle(), preparedBy: currentUser() };
+    const body = buildReviewHtml(out, info);
+    const base = fileBase(title);
+    const docTitle = 'Email Review - ' + (title || info.learningObject || 'Custom emails');
+    const n = out.emails.length;
+    const frame = el('iframe', { className: 'csod-se-frame', title: 'Preview of the exported emails' });
+    // No scripts run in the frame; same-origin only so the page can size it.
+    frame.setAttribute('sandbox', 'allow-same-origin');
+    frame.srcdoc = reviewDocument(docTitle, body, false);
+    const msg = el('span', { className: 'csod-se-msg', role: 'status' });
+    const say = t => { msg.textContent = t; clearTimeout(say.t); say.t = setTimeout(() => { msg.textContent = ''; }, 4000); };
+    const nodes = [
+      el('p', { textContent: n + ' email' + (n === 1 ? '' : 's') + ' read' + (info.learningObject ? ' from ' + info.learningObject : '') +
+        '. Check the preview, then choose how to save it. JSON is the file "Import emails" reads; HTML and Word are for reviewers.' +
+        ' The Word file opens with Track Changes on' + (n > 1 ? ' and puts each email on its own page.' : '.') }),
+      note ? el('div', { className: 'csod-se-warn', textContent: note }) : null,
+      frame
+    ].filter(Boolean);
+    const { box } = dialog('Preview exported emails', nodes, [
+      { text: 'Close', secondary: true },
+      { text: 'Copy', secondary: true, onClick: async () => {
+        say(await copyReview(body) ? 'Copied. Paste into Outlook, Teams or Word.' : 'Copy failed. Use Download HTML instead.');
+      } },
+      { text: 'Download HTML', secondary: true, onClick: () => {
+        saveBlob(new Blob([reviewDocument(docTitle, body, false)], { type: 'text/html' }), base + '.html');
+        say('HTML file downloaded.');
+      } },
+      { text: 'Download for Word', secondary: true, onClick: () => {
+        const wordBody = buildReviewHtml(out, info, { word: true });
+        saveBlob(new Blob(['\ufeff', reviewDocument(docTitle, wordBody, true)], { type: 'application/msword' }), 'Email Review - ' + base.replace(/^cornerstone-emails-/, '') + '.doc');
+        say('Word document downloaded.');
+      } },
+      { text: 'Download JSON', onClick: () => { download(out, title); say('JSON file downloaded.'); } }
+    ], { wide: true });
+    box.querySelector('.csod-se-foot').prepend(msg);
   }
 
   // On System Defaults or No Emails, look at the Custom Emails list first (in
@@ -834,14 +1100,14 @@
       anchor = (st && st.closest('table')) || title.closest('table') || title.parentElement;
       exp.addEventListener('click', () => run(async () => {
         const out = exportOpen();
-        download(out, out.emails[0].title);
+        showPreview(out, out.emails[0].title);
       }));
       imp.addEventListener('click', () => { if (!busy) pickFile(chooseOne); });
     } else {
       anchor = $q(document, 'input[name$="$EmailOption"]').closest('table') || $q(document, 'input[name$="$EmailOption"]').parentElement;
       exp.addEventListener('click', () => run(async (progress, stop) => {
         const out = await exportEmails(progress, stop);
-        if (!out.stopped) { download(out); return; }
+        if (!out.stopped) { showPreview(out); return; }
         const { done, total } = out.stopped;
         delete out.stopped;
         if (!done) {
@@ -850,10 +1116,10 @@
         }
         dialog('Export cancelled', [
           el('p', { textContent: 'Stopped after reading ' + done + ' of ' + total + ' emails.' }),
-          el('p', { textContent: 'Download a file with the ' + done + ' email' + (done === 1 ? '' : 's') + ' read so far?' })
+          el('p', { textContent: 'Preview and save the ' + done + ' email' + (done === 1 ? '' : 's') + ' read so far?' })
         ], [
           { text: 'Discard', secondary: true },
-          { text: 'Download ' + done, onClick: close => { close(); download(out); } }
+          { text: 'Preview ' + done, onClick: close => { close(); showPreview(out, '', 'Export was cancelled: this has ' + done + ' of ' + total + ' emails.'); } }
         ]);
       }, { cancellable: true }));
       imp.addEventListener('click', () => { if (!busy) pickFile(chooseEmails); });
