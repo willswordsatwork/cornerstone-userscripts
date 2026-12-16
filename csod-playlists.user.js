@@ -3,7 +3,7 @@
 // @namespace    report-settings-toolkit
 // @homepageURL  https://github.com/willswordsatwork/cornerstone-userscripts
 // @supportURL   https://github.com/willswordsatwork/cornerstone-userscripts/issues
-// @version      1.3.4
+// @version      1.3.5
 // @description  Adds "Export playlist" (on a playlist), "Export playlists" (on My Playlists) and "Import playlist(s)" buttons to the learner playlist pages. Export saves a playlist's title, description, privacy setting, cover image and every item in order (catalog trainings and links, with their comments) as a JSON file; "Export playlists" saves several of your playlists in one file, chosen from a searchable list. Import reads either kind of file, checks which trainings this portal has, and creates new playlists from it (one, or all of them in one go) or adds one playlist's items to the playlist open now. Exports can be saved as a JSON file, a readable HTML document, an Excel summary, or any of them, with a preview first.
 // @match        https://*.csod.com/ui/lms-learner-playlist/*
 // @grant        none
@@ -76,7 +76,7 @@
     const FORMAT = 'csod-learner-playlist';
     const MULTI_FORMAT = 'csod-learner-playlists';
     const FORMAT_VERSION = 1;
-    const SCRIPT_VERSION = '1.3.4';   // keep in step with @version; shown in exports to spot an old copy
+    const SCRIPT_VERSION = '1.3.5';   // keep in step with @version; shown in exports to spot an old copy
     const DEFAULT_ITEM_LIMIT = 50;
     const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : (typeof window !== 'undefined' ? window : {});
 
@@ -1992,11 +1992,11 @@
         'cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.2);font:inherit;';
 
     const exportBtn = el('button', { type: 'button', id: 'csod-pl-export', text: 'Export playlist',
-        title: 'Save this playlist and its items as a JSON file', style: TOOLBAR_BTN });
+        title: 'Save this playlist and its items as an HTML document, a JSON file or an Excel summary', style: TOOLBAR_BTN });
     exportBtn.addEventListener('click', function () { if (!busy) exportPlaylist(exportBtn); });
 
     const exportManyBtn = el('button', { type: 'button', id: 'csod-pl-export-many', text: 'Export playlists',
-        title: 'Choose several of your playlists and save them in one JSON file', style: TOOLBAR_BTN });
+        title: 'Choose several of your playlists and save them as an HTML document, a JSON file or an Excel summary', style: TOOLBAR_BTN });
     exportManyBtn.addEventListener('click', function () { exportMany(); });
 
     const fileInput = el('input', { type: 'file', accept: '.json,application/json', style: 'display:none;' });
