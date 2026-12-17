@@ -14,6 +14,16 @@
     </div>
   </header>
   <main>
+    <div class="master">
+      <div>
+        <label class="name" for="sw-all">All tools</label>
+        <div class="desc" id="sw-all-desc">Turn off to stop every tool at once. Your choices below are kept for when you turn it back on.</div>
+      </div>
+      <span class="switch">
+        <input type="checkbox" id="sw-all" role="switch" aria-describedby="sw-all-desc" checked>
+        <span class="track" aria-hidden="true"></span>
+      </span>
+    </div>
     <ul id="list" aria-label="Tools"></ul>
     <p id="status" class="note" role="status">Changes apply the next time you load or reload a Cornerstone page.</p>
   </main>

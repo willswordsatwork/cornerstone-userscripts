@@ -5,8 +5,10 @@
 // ones that are on (scripts.json lists them all), and registers them again when the settings
 // change. A script that is off is not loaded at all. Changes apply when a Cornerstone page loads.
 //
-// Settings: chrome.storage.sync "disabled" = the ids (from scripts.json) that are off. Everything
-// else is on, so a script added in a later version starts on.
+// Settings in chrome.storage.sync:
+//   "allOff"   = true when the master switch is off: no script is registered, whatever "disabled" says.
+//   "disabled" = the ids (from scripts.json) switched off one by one. Everything else is on, so a
+//                script added in a later version starts on.
 
 let queue = Promise.resolve();
 
@@ -17,10 +19,10 @@ async function loadScripts() {
 
 async function sync() {
   const scripts = await loadScripts();
-  const { disabled = [] } = await chrome.storage.sync.get('disabled');
+  const { disabled = [], allOff = false } = await chrome.storage.sync.get(['disabled', 'allOff']);
   const registered = await chrome.scripting.getRegisteredContentScripts();
   if (registered.length) await chrome.scripting.unregisterContentScripts({ ids: registered.map(s => s.id) });
-  const on = scripts.filter(s => !disabled.includes(s.id));
+  const on = allOff ? [] : scripts.filter(s => !disabled.includes(s.id));
   if (on.length) {
     await chrome.scripting.registerContentScripts(on.map(s => ({
       id: s.id,
@@ -43,5 +45,5 @@ function resync() {
 chrome.runtime.onInstalled.addListener(resync);   // install and every update
 chrome.runtime.onStartup.addListener(resync);
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'sync' && changes.disabled) resync();
+  if (area === 'sync' && (changes.disabled || changes.allOff)) resync();
 });

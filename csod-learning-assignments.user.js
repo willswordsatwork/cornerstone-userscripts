@@ -3,7 +3,7 @@
 // @namespace    report-settings-toolkit
 // @homepageURL  https://github.com/willswordsatwork/cornerstone-userscripts
 // @supportURL   https://github.com/willswordsatwork/cornerstone-userscripts/issues
-// @version      1.19.0
+// @version      1.19.1
 // @description  Adds an "Export assignment details" button to Learning Assignment Tool pages. On an Assignment Summary or a draft assignment editor page it exports that assignment; on Manage Learning Assignments it exports every published or draft assignment you tick. Saves a JSON file, a readable HTML document, an Excel summary, or any of them, compares two saved exports, and shows which assignments use each group; describing each assignment's training, options, schedule, user criteria (with each group's own criteria), removal and re-assignment settings and modification history. On a group's page it adds "Export Group" for that group alone. On Manage Groups, each row's Row Actions menu gets "Export Group", "Export Groups" exports several groups at once, and "Import Group(s)" saves a new group from an exported file as a draft through the Groups API.
 // @match        https://*.csod.com/phnx/driver.aspx*
 // @match        https://*.csod.com/ui/acl-admin-ui/*
@@ -68,7 +68,7 @@
 
   const FORMAT = 'csod-learning-assignment-details';
   const FORMAT_VERSION = 1;
-  const SCRIPT_VERSION = '1.19.0' // keep in step with @version; shown in exports to spot an old copy
+  const SCRIPT_VERSION = '1.19.1' // keep in step with @version; shown in exports to spot an old copy
   const SEL_KEY = 'csod-la-selected';
 
   const ROUTE_LIST = 'learning/enrolltraining/enrolltrainingmanagement';
@@ -1130,6 +1130,82 @@
   }
 
 
+  // ----- Options step: prerequisites and email settings
+  //
+  // The export reads Options as label / value pairs, for example
+  //   Enforce Prerequisites: No
+  //   Email Settings: Training Specific Emails
+  //   Send Assign Training emails: On, Send Register Training emails: Off
+  //   (group "Curricula with Auto-Registration") Send Register Training emails: Off
+  // The Options page draws the same choices as an "emailSettings" radio group and check
+  // boxes named by their aria-label. "Send Register Training emails" appears twice: once
+  // under Training Specific Emails and once under Curricula with Auto-Registration, so the
+  // heading tells them apart. Every box posts back when clicked, so each is looked up again
+  // after the one before it, and checked again after it is clicked.
+  const onOff = v => {
+    const t = clean(v).toLowerCase();
+    return /^(on|yes|true|checked|enabled)$/.test(t) ? true : /^(off|no|false|unchecked|disabled)$/.test(t) ? false : null;
+  };
+  function optionValue(list, label, group) {
+    const want = label.toLowerCase();
+    const f = (list || []).find(x => clean(x.label).toLowerCase() === want &&
+      (group === undefined ? !clean(x.group) || clean(x.group).toLowerCase() === want : clean(x.group).toLowerCase() === group.toLowerCase()));
+    return f ? f.value : '';
+  }
+  const optionsRoot = d => d.querySelector('.cr-page-content, .csod-page-container') || d.body;
+  const curriculaHeading = d => Array.from(optionsRoot(d).querySelectorAll('span, h2, h3, h4'))
+    .find(s => /^Curricula with Auto-Registration$/i.test(clean(s.textContent)) && !s.querySelector('span')) || null;
+  // where: 'main' (before the Curricula heading) or 'curricula' (after it).
+  function optionCheckbox(d, re, where) {
+    const head = curriculaHeading(d);
+    return Array.from(optionsRoot(d).querySelectorAll('input[type="checkbox"]'))
+      .filter(cb => !cb.closest('.cr-flyout-wrapper, .csod-la-bar, .csod-la-ov'))
+      .find(cb => re.test(clean(cb.getAttribute('aria-label'))) &&
+        (where === 'curricula' ? !!head && after(cb, head) : !(head && after(cb, head)))) || null;
+  }
+  async function setOptionCheckbox(ctx, stop, log, label, re, where, want) {
+    if (want == null) return;
+    const shown = label + ': ' + (want ? 'On' : 'Off');
+    const cb = optionCheckbox(ctx.doc(), re, where);
+    if (!cb) { log.todo.push('Set ' + shown + ' by hand (the option was not on the Options page).'); return; }
+    if (cb.disabled) { if (!!cb.checked !== want) log.todo.push('Set ' + shown + ' by hand (the option is locked).'); return; }
+    if (!!cb.checked !== want) {
+      cb.click();
+      await waitIdle(ctx, stop);
+    }
+    const now = optionCheckbox(ctx.doc(), re, where);
+    if (now && !!now.checked === want) log.done.push(shown);
+    else log.todo.push('Check ' + shown + ' in the draft (it did not change when clicked).');
+  }
+  async function setEmailOptions(ctx, optFields, stop, log) {
+    await setOptionCheckbox(ctx, stop, log, 'Enforce Prerequisites', /^Enforce prerequisites\b/i, 'main',
+      onOff(optionValue(optFields, 'Enforce Prerequisites')));
+    const emails = clean(optionValue(optFields, 'Email Settings') || optionValue(optFields, 'Emails'));
+    if (emails) {
+      const radio = Array.from(optionsRoot(ctx.doc()).querySelectorAll('input[name="emailSettings"]'))
+        .find(r => clean(r.getAttribute('aria-label')).toLowerCase() === emails.toLowerCase());
+      if (!radio) {
+        log.todo.push('Set Email Settings by hand: ' + emails + '.');
+      } else {
+        if (!radio.checked) { radio.click(); await waitIdle(ctx, stop); }
+        log.done.push('Email Settings: ' + emails);
+        if (/^custom emails$/i.test(emails)) log.todo.push('Set up the custom emails in the draft with Set Custom Emails (their text is not in the export).');
+        else if (/^ad-hoc email$/i.test(emails)) log.todo.push('Write the ad-hoc email in the draft with Set Ad-Hoc Email (its text is not in the export).');
+      }
+      if (/^training specific emails$/i.test(emails)) {
+        await setOptionCheckbox(ctx, stop, log, 'Send Assign Training emails', /^Send Assign Training emails$/i, 'main',
+          onOff(optionValue(optFields, 'Send Assign Training emails')));
+        await setOptionCheckbox(ctx, stop, log, 'Send Register Training emails', /^Send Register Training emails$/i, 'main',
+          onOff(optionValue(optFields, 'Send Register Training emails')));
+      }
+    }
+    const curReg = optionValue(optFields, 'Send Register Training emails', 'Curricula with Auto-Registration');
+    if (curReg) {
+      await setOptionCheckbox(ctx, stop, log, 'Curricula with Auto-Registration › Send Register Training emails',
+        /^Send Register Training emails$/i, 'curricula', onOff(curReg));
+    }
+  }
+
   async function importAssignmentDraft(a, newTitle, stop, progress) {
     const log = { done: [], todo: [] };
     progress('Opening blank Create Assignment page…');
@@ -1208,10 +1284,7 @@
           log.todo.push('Set Training Assignment Workflow by hand: ' + wf);
         }
       }
-      const emails = fieldVal(optFields, 'Emails') || fieldVal(optFields, 'Email Settings');
-      if (emails && !/training specific emails/i.test(emails)) {
-        log.todo.push('Check Email Settings in the draft (source used: ' + emails + ').');
-      }
+      await setEmailOptions(ctx, optFields, stop, log);
       await clickNextWizardStep(ctx, stop, progress, 'Options',
       doc => !!(doc.querySelector('input[name^="ProcessingSchedule"]') || tag(doc, 'et-schedule-next')));
 
@@ -2017,7 +2090,7 @@
   // ---------------------------------------------------------------- test hook
 
   if (typeof window !== 'undefined' && window.__CSOD_LA_TEST) {
-    window.__CSOD_LA = { tokens, build, readHeader, readSection, readAssignment, renderHtml, pagerOf, SECTIONS, exportAssignments, openFrame,
+    window.__CSOD_LA = { setEmailOptions, optionValue, tokens, build, readHeader, readSection, readAssignment, renderHtml, pagerOf, SECTIONS, exportAssignments, openFrame,
       readGroup, readGroupIn, readGroupAt, renderGroupHtml, groupItems, addGroups,
       groupsInFile, splitValue,
       unwrap, groupUsage, renderUsageHtml, usageSheets, buildXlsxSheets, compareFiles, renderCompareHtml, summarySheets, buildXlsx, prepareImport, apiCreateAll, groupFromApi, apiDate, readGroupBest, resolvePeople, resolveOwner, resolveParent, matchApiCriteria, ouIdsToCheck, checkApiValues, buildDelta, buildPreviewBody, buildDraftBody, apiCreate };
